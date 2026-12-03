@@ -1,15 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Grid, OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { initMeshBvh } from './bvhSetup';
 import { RobotAssembly } from './RobotAssembly';
-import { BiobuzzFieldScene } from './BiobuzzFieldScene';
 import { PathOverlay3D } from './PathOverlay3D';
 import { useCadStore } from '../../store/useCadStore';
 import { simRuntimeBus, useSimStore } from '../../store/useSimStore';
 import { importCadFile } from '../../core/cad/cadImporter';
+
+const BiobuzzFieldScene = React.lazy(() =>
+  import('./BiobuzzFieldScene').then((m) => ({ default: m.BiobuzzFieldScene }))
+);
 
 initMeshBvh();
 
@@ -59,6 +62,9 @@ const CameraRig: React.FC<{ cadViewAngle: CadViewAngle; cadViewNonce: number }> 
   const desiredTarget = useRef(new THREE.Vector3());
 
   useFrame((_, delta) => {
+    if (controlsRef.current && controlsRef.current.enabled !== simRuntimeBus.orbitEnabled) {
+      controlsRef.current.enabled = simRuntimeBus.orbitEnabled;
+    }
     if (workspaceMode === 'cad' || cameraPreset !== 'chase') return;
     const frame = simRuntimeBus.liveFrame;
     if (!frame || !controlsRef.current) return;
@@ -182,8 +188,12 @@ export const SceneViewport: React.FC = () => {
           </group>
         )}
 
-        {/* BIOBUZZ Field + 120Hz Physics active in SIM / PATH / CODE modes */}
-        {workspaceMode !== 'cad' && <BiobuzzFieldScene />}
+        {/* BIOBUZZ Field + 120Hz Physics active in SIM / PATH / CODE modes (lazy-loaded Rapier WASM) */}
+        {workspaceMode !== 'cad' && (
+          <Suspense fallback={null}>
+            <BiobuzzFieldScene />
+          </Suspense>
+        )}
 
         {/* Pedro 3D Bezier Pathing Overlay */}
         <PathOverlay3D />

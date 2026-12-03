@@ -137,19 +137,69 @@ function createRuntime() {
     return commandPacket.motors[name];
   };
 
+  const motorMeta = new Map<
+    string,
+    { dirSign: 1 | -1; encoderZero: number; requestedPower: number }
+  >();
+
+  const ensureMeta = (name: string) => {
+    let m = motorMeta.get(name);
+    if (!m) {
+      m = { dirSign: 1, encoderZero: 0, requestedPower: 0 };
+      motorMeta.set(name, m);
+    }
+    return m;
+  };
+
+  const updateRunToPositionMotors = () => {
+    let changed = false;
+    for (const [name, state] of Object.entries(commandPacket.motors)) {
+      if (state.mode !== 'RUN_TO_POSITION') continue;
+      const meta = ensureMeta(name);
+      const curPos = Math.round(((latestSensors.motorTicks[name] ?? 0) - meta.encoderZero) * meta.dirSign);
+      const err = state.targetPosition - curPos;
+      const maxPwr = Math.abs(meta.requestedPower);
+      let logicalPwr = 0;
+      if (Math.abs(err) > 12) {
+        logicalPwr = Math.max(-maxPwr, Math.min(maxPwr, err * 0.008));
+      }
+      const nextPwr = logicalPwr * meta.dirSign;
+      if (Math.abs(nextPwr - state.power) > 0.005) {
+        state.power = nextPwr;
+        changed = true;
+      }
+    }
+    if (changed) emitCommands();
+  };
+
   const makeMotorObj = (name: string) => {
     const state = ensureMotor(name);
+    const meta = ensureMeta(name);
     return {
       setPower(p: number) {
-        state.power = Math.max(-1, Math.min(1, Number(p) || 0));
-        if (name === 'intake') commandPacket.intakeActive = state.power > 0.1;
-        emitCommands();
+        const clamped = Math.max(-1, Math.min(1, Number(p) || 0));
+        meta.requestedPower = clamped;
+        if (state.mode === 'RUN_TO_POSITION') {
+          updateRunToPositionMotors();
+        } else {
+          state.power = clamped * meta.dirSign;
+          if (name === 'intake') commandPacket.intakeActive = Math.abs(state.power) > 0.1;
+          emitCommands();
+        }
       },
       getPower() {
-        return state.power;
+        return state.power * meta.dirSign;
       },
       setMode(m: typeof state.mode) {
         state.mode = m;
+        if (m === 'STOP_AND_RESET_ENCODER') {
+          syncFromSharedBuffer();
+          meta.encoderZero = latestSensors.motorTicks[name] ?? 0;
+          state.power = 0;
+          meta.requestedPower = 0;
+        } else if (m === 'RUN_TO_POSITION') {
+          updateRunToPositionMotors();
+        }
         emitCommands();
       },
       setZeroPowerBehavior(z: typeof state.zeroPowerBehavior) {
@@ -157,15 +207,18 @@ function createRuntime() {
       },
       setTargetPosition(ticks: number) {
         state.targetPosition = Math.round(ticks);
+        if (state.mode === 'RUN_TO_POSITION') {
+          updateRunToPositionMotors();
+        }
         emitCommands();
       },
       getCurrentPosition() {
         syncFromSharedBuffer();
-        return Math.round(latestSensors.motorTicks[name] ?? 0);
+        return Math.round(((latestSensors.motorTicks[name] ?? 0) - meta.encoderZero) * meta.dirSign);
       },
       setVelocity(tps: number) {
-        state.velocityTps = Number(tps) || 0;
-        if (name === 'flywheel' && state.velocityTps > 1500) {
+        state.velocityTps = (Number(tps) || 0) * meta.dirSign;
+        if (name === 'flywheel' && Math.abs(state.velocityTps) > 1500) {
           commandPacket.fireShooter = true;
         } else if (name === 'flywheel') {
           commandPacket.fireShooter = false;
@@ -174,7 +227,7 @@ function createRuntime() {
       },
       getVelocity() {
         syncFromSharedBuffer();
-        return Math.round((latestSensors.motorVelTps[name] ?? 0) * 10) / 10;
+        return Math.round((latestSensors.motorVelTps[name] ?? 0) * meta.dirSign * 10) / 10;
       },
       setVelocityPIDFCoefficients(p: number, i: number, d: number, f: number) {
         state.pidf = { p, i, d, f };
@@ -183,10 +236,11 @@ function createRuntime() {
         return latestSensors.motorCurrentA[name] ?? 0;
       },
       isBusy() {
+        updateRunToPositionMotors();
         return Math.abs(this.getCurrentPosition() - state.targetPosition) > 25;
       },
-      setDirection() {
-        /* accepted for SDK compatibility */
+      setDirection(dir: 'FORWARD' | 'REVERSE') {
+        meta.dirSign = dir === 'REVERSE' ? -1 : 1;
       },
     };
   };
@@ -251,6 +305,10 @@ function createRuntime() {
               getTy: () => ll.ty,
               getTa: () => ll.ta,
               getFiducialId: () => ll.tagId,
+              getNeuralTx: () => ll.neuralTx,
+              getNeuralTy: () => ll.neuralTy,
+              getNeuralTa: () => ll.neuralTa,
+              getNeuralClass: () => ll.neuralTargetType,
               getBotpose: () => ({
                 x: ll.botPoseXIn,
                 y: ll.botPoseYIn,
@@ -291,9 +349,27 @@ function createRuntime() {
     },
   };
 
+  const formatPrintf = (fmt: string, args: unknown[]): string => {
+    let idx = 0;
+    return fmt.replace(/%(\.\d+)?([dfs])/g, (_m, prec: string | undefined, spec: string) => {
+      const val = args[idx++];
+      if (spec === 'f') {
+        const digits = prec ? parseInt(prec.slice(1), 10) : 2;
+        return Number(val ?? 0).toFixed(digits);
+      }
+      if (spec === 'd') return String(Math.round(Number(val ?? 0)));
+      return String(val ?? '');
+    });
+  };
+
   const telemetry = {
-    addData(key: string, value: unknown) {
-      const formatted = typeof value === 'number' ? value.toFixed(2) : String(value);
+    addData(key: string, valueOrFmt: unknown, ...args: unknown[]) {
+      const formatted =
+        args.length > 0 && typeof valueOrFmt === 'string'
+          ? formatPrintf(valueOrFmt, args)
+          : typeof valueOrFmt === 'number'
+            ? valueOrFmt.toFixed(2)
+            : String(valueOrFmt);
       const existing = telemetryLines.find((l) => l.key === key);
       if (existing) existing.value = formatted;
       else telemetryLines.push({ key, value: formatted });
@@ -470,7 +546,7 @@ function createRuntime() {
         }
       }
 
-      // World vector -> robot local drive vector
+      // World vector -> robot local drive vector + heading tangent tracking
       const cosH = Math.cos(-curHdg);
       const sinH = Math.sin(-curHdg);
       // Three.js +Z = +Y field inches forward, +X = +X field inches right
@@ -479,11 +555,20 @@ function createRuntime() {
       const localFwd = Math.max(-0.85, Math.min(0.85, (fieldFwd * cosH - fieldStrafe * sinH) * 0.045));
       const localStrafe = Math.max(-0.85, Math.min(0.85, (fieldFwd * sinH + fieldStrafe * cosH) * 0.045));
 
-      const denom = Math.max(1, Math.abs(localFwd) + Math.abs(localStrafe));
-      this.fl.setPower((localFwd + localStrafe) / denom);
-      this.fr.setPower((localFwd - localStrafe) / denom);
-      this.bl.setPower((localFwd - localStrafe) / denom);
-      this.br.setPower((localFwd + localStrafe) / denom);
+      let turn = 0;
+      if (dist > 6.0) {
+        const desiredHdg = Math.atan2(dx, dy);
+        let hdgErr = desiredHdg - curHdg;
+        while (hdgErr > Math.PI) hdgErr -= Math.PI * 2;
+        while (hdgErr < -Math.PI) hdgErr += Math.PI * 2;
+        turn = Math.max(-0.45, Math.min(0.45, -hdgErr * 0.55));
+      }
+
+      const denom = Math.max(1, Math.abs(localFwd) + Math.abs(localStrafe) + Math.abs(turn));
+      this.fl.setPower((localFwd + localStrafe + turn) / denom);
+      this.fr.setPower((localFwd - localStrafe - turn) / denom);
+      this.bl.setPower((localFwd - localStrafe + turn) / denom);
+      this.br.setPower((localFwd + localStrafe - turn) / denom);
     }
   }
 
@@ -501,6 +586,8 @@ function createRuntime() {
     BezierLine,
     PIDController,
     emitCommands,
+    formatPrintf,
+    updateRunToPositionMotors,
   };
 }
 
@@ -545,22 +632,34 @@ self.onmessage = async (event: MessageEvent<WorkerInbound>) => {
     const delay = (ms: number) => new Promise((r) => setTimeout(r, Math.max(4, ms)));
 
     const __ftc = {
+      toRadians(deg: number) {
+        return (deg * Math.PI) / 180;
+      },
+      toDegrees(rad: number) {
+        return (rad * 180) / Math.PI;
+      },
+      format(fmt: string, ...args: unknown[]) {
+        return rt.formatPrintf(fmt, args);
+      },
       async waitForStart() {
         await delay(16);
       },
       async sleep(ms: number) {
         const end = performance.now() + ms;
         while (!stopRequested && performance.now() < end) {
+          rt.updateRunToPositionMotors();
           await delay(Math.min(16, Math.max(4, end - performance.now())));
         }
       },
       async idle() {
+        rt.updateRunToPositionMotors();
         await delay(14);
       },
       async yieldTick() {
         if (stopRequested) {
           throw new Error('__OPMODE_STOPPED__');
         }
+        rt.updateRunToPositionMotors();
         tickCounter++;
         if (tickCounter % 1 === 0) {
           await delay(12);

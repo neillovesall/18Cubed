@@ -22,5 +22,14 @@ declare module 'occt-import-js' {
     ReadBrepFile?(fileBuffer: Uint8Array, params?: Record<string, unknown>): OcctImportResult;
   }
 
-  export default function occtimportjs(): Promise<OcctInstance>;
+  export interface OcctInitOptions {
+    locateFile?: (path: string, scriptDirectory?: string) => string;
+  }
+
+  export default function occtimportjs(options?: OcctInitOptions): Promise<OcctInstance>;
+}
+
+declare module 'occt-import-js/dist/occt-import-js.wasm?url' {
+  const url: string;
+  export default url;
 }

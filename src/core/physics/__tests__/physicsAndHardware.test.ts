@@ -48,6 +48,18 @@ describe('Hardware Simulation, Auto-Wiring & Virtual Sensors', () => {
     const scHw = buildAutoHardwareMap(parts, 'systemcore_beta');
     expect(scHw.budget.usedMotors).toBe(9);
     expect(scHw.budget.isLegal).toBe(true);
+
+    // Verify Swerve pods emit distinct canonical drive motor & steer servo names
+    const swerveBase = BASE_FRAME_PRESETS.find((b) => b.id === 'systemcore_swerve_beta')!;
+    const swerveParts: PlacedPart[] = swerveBase.parts.map((p, i) => ({
+      ...p,
+      instanceId: `sw_${i}`,
+    }));
+    const swerveHw = buildAutoHardwareMap(swerveParts, 'systemcore_beta');
+    const names = swerveHw.entries.map((e) => e.deviceName);
+    expect(names).toContain('frontLeft');
+    expect(names).toContain('frontLeftSteer');
+    expect(swerveHw.budget.isLegal).toBe(true);
   });
 
   it('models DC motor torque curves, battery voltage sag, and LynxModule bulk loop latency', () => {
@@ -148,5 +160,37 @@ describe('120Hz Rapier3D BIOBUZZ Field Physics Engine', () => {
     expect(Math.abs(engine.getLiveFrame().robotX)).toBeLessThan(0.03);
 
     engine.dispose();
+  });
+
+  it('waits for flywheel spin-up (>= 88% target RPM) before launching held pieces', async () => {
+    const engine = new BiobuzzPhysicsEngine();
+    await engine.init({
+      driveType: 'mecanum',
+      robotMassKg: 11.4,
+      hasTurret: true,
+      hasShooter: true,
+      hasSlides: true,
+      hasIntake: true,
+    });
+    for (let i = 0; i < 24; i++) {
+      engine.stepFixed(PHYSICS_DT, { ...NEUTRAL_CTRL, flywheelTargetRpm: 1200 });
+    }
+    let rpmAtFirstShot = 0;
+    let prevHeld = engine.getLiveFrame().heldPieceIds.length;
+    for (let i = 0; i < 120; i++) {
+      const beforeRpm = engine.getLiveFrame().flywheelRpm;
+      engine.stepFixed(PHYSICS_DT, {
+        ...NEUTRAL_CTRL,
+        flywheelTargetRpm: 3950,
+        fireRequested: true,
+      });
+      const nowHeld = engine.getLiveFrame().heldPieceIds.length;
+      if (nowHeld < prevHeld && rpmAtFirstShot === 0) {
+        rpmAtFirstShot = beforeRpm;
+      }
+      prevHeld = nowHeld;
+    }
+    engine.dispose();
+    expect(rpmAtFirstShot).toBeGreaterThan(3400);
   });
 });

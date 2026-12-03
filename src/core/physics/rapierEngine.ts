@@ -483,12 +483,13 @@ export class BiobuzzPhysicsEngine {
     const pBR = (cmdFwd + cmdStrafe - cmdTurn) / denom;
 
     // Solve real DC motor dynamics & current draw under bus voltage
+    const driveMotorSpecId = this.driveType === 'swerve' ? 'swyft_drive' : 'gobilda_312';
     const wheelRadiusM = 0.048; // 96mm wheel
     const wheelRpmFromVel = (v: number) => (v / (2 * Math.PI * wheelRadiusM)) * 60;
-    const mFL = solveMotorDynamics('gobilda_312', pFL, wheelRpmFromVel(localFwdVel + localStrafeVel), this.batteryVoltageV);
-    const mFR = solveMotorDynamics('gobilda_312', pFR, wheelRpmFromVel(localFwdVel - localStrafeVel), this.batteryVoltageV);
-    const mBL = solveMotorDynamics('gobilda_312', pBL, wheelRpmFromVel(localFwdVel - localStrafeVel), this.batteryVoltageV);
-    const mBR = solveMotorDynamics('gobilda_312', pBR, wheelRpmFromVel(localFwdVel + localStrafeVel), this.batteryVoltageV);
+    const mFL = solveMotorDynamics(driveMotorSpecId, pFL, wheelRpmFromVel(localFwdVel + localStrafeVel), this.batteryVoltageV);
+    const mFR = solveMotorDynamics(driveMotorSpecId, pFR, wheelRpmFromVel(localFwdVel - localStrafeVel), this.batteryVoltageV);
+    const mBL = solveMotorDynamics(driveMotorSpecId, pBL, wheelRpmFromVel(localFwdVel - localStrafeVel), this.batteryVoltageV);
+    const mBR = solveMotorDynamics(driveMotorSpecId, pBR, wheelRpmFromVel(localFwdVel + localStrafeVel), this.batteryVoltageV);
 
     // Realistic FTC Drivetrain Speed & Mecanum Roller Friction Vectors
     const voltageScale = this.batteryVoltageV / 12.6;
@@ -606,13 +607,14 @@ export class BiobuzzPhysicsEngine {
       this.motorVelTps.intake = 0;
     }
 
-    // Fire projectile when requested and flywheel is spun up
+    // Fire projectile when requested and flywheel has spun up to >= 88% of target RPM
+    const minReadyRpm = Math.max(1800, this.flywheelTargetRpm * 0.88);
     if (
       this.hasShooter &&
       control.fireRequested &&
       this.fireCooldownS <= 0 &&
       this.heldBallIds.length > 0 &&
-      this.flywheelRpm >= 1600
+      this.flywheelRpm >= minReadyRpm
     ) {
       this.launchHeldPiece(pos.x, pos.y, pos.z, yaw, linvel.x, linvel.z);
     }
@@ -738,20 +740,25 @@ export class BiobuzzPhysicsEngine {
     if (!this.initialized || !this.hasShooter) return [];
     const pos = this.robotBody.translation();
     const rot = this.robotBody.rotation();
+    const vel = this.robotBody.linvel();
     const yaw = Math.atan2(2 * (rot.w * rot.y + rot.x * rot.z), 1 - 2 * (rot.y * rot.y + rot.z * rot.z));
     const shootYaw = yaw + this.turretYawRad;
     const dirX = Math.sin(shootYaw);
     const dirZ = Math.cos(shootYaw);
-    const previewRpm = Math.max(2400, this.flywheelRpm || 3600);
+    // Preview at actual firing RPM when spinning up/firing, or nominal 3950 RPM launch speed at idle
+    const previewRpm =
+      this.flywheelTargetRpm >= 2200
+        ? Math.max(this.flywheelRpm, this.flywheelTargetRpm * 0.92)
+        : 3950;
     const exitSpeed = Math.max(3.2, Math.min(7.8, (previewRpm / 3800) * 5.65));
     const elev = 0.86;
 
     const x0 = pos.x + dirX * 0.16;
     const y0 = pos.y + 0.30;
     const z0 = pos.z + dirZ * 0.16;
-    const vx = dirX * exitSpeed * Math.cos(elev);
+    const vx = dirX * exitSpeed * Math.cos(elev) + vel.x * 0.45;
     const vy = exitSpeed * Math.sin(elev);
-    const vz = dirZ * exitSpeed * Math.cos(elev);
+    const vz = dirZ * exitSpeed * Math.cos(elev) + vel.z * 0.45;
 
     const pts: [number, number, number][] = [];
     for (let i = 0; i <= steps; i++) {

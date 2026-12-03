@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { Line, TransformControls } from '@react-three/drei';
@@ -46,8 +46,20 @@ export const RobotAssembly: React.FC = () => {
   const robotRootRef = useRef<THREE.Group>(null);
   const turretGroupRef = useRef<THREE.Group>(null);
   const slidesGroupRef = useRef<THREE.Group>(null);
-  const selectedObjRef = useRef<THREE.Group>(null);
+  const [selectedObj, setSelectedObj] = useState<THREE.Group | null>(null);
   const trajectoryLineRef = useRef<THREE.Line>(null);
+
+  const handleSelectedGroupRef = useCallback((node: THREE.Group | null) => {
+    setSelectedObj(node);
+  }, []);
+
+  // Ensure OrbitControls is re-enabled if selection clears or mode switches
+  useEffect(() => {
+    if (!selectedPartId || !isCadMode) {
+      setSelectedObj(null);
+      simRuntimeBus.orbitEnabled = true;
+    }
+  }, [selectedPartId, isCadMode]);
 
   const trajectoryGeometry = useMemo(() => {
     const g = new THREE.BufferGeometry();
@@ -67,8 +79,8 @@ export const RobotAssembly: React.FC = () => {
     [trajectoryGeometry, trajectoryMaterial]
   );
 
-  // Partition parts for articulated animation in SIM mode
-  const { staticParts, turretParts, slideParts } = useMemo(() => {
+  // Partition parts for articulated animation in SIM mode & compute real turret pivot
+  const { staticParts, turretParts, slideParts, turretPivot } = useMemo(() => {
     const st = [];
     const tu = [];
     const sl = [];
@@ -81,7 +93,11 @@ export const RobotAssembly: React.FC = () => {
         st.push(p);
       }
     }
-    return { staticParts: st, turretParts: tu, slideParts: sl };
+    const turretRing = tu.find((p) => p.slot === 'turret') ?? tu[0];
+    const pivot: [number, number] = turretRing
+      ? [turretRing.position.x, turretRing.position.z]
+      : [0, -0.018];
+    return { staticParts: st, turretParts: tu, slideParts: sl, turretPivot: pivot };
   }, [parts]);
 
   useFrame(() => {
@@ -147,7 +163,7 @@ export const RobotAssembly: React.FC = () => {
           return (
             <group
               key={part.instanceId}
-              ref={isSelected ? selectedObjRef : undefined}
+              ref={isSelected ? handleSelectedGroupRef : undefined}
               position={[part.position.x, part.position.y, part.position.z]}
               rotation={[part.rotation.x, part.rotation.y, part.rotation.z]}
               scale={[part.scale.x, part.scale.y, part.scale.z]}
@@ -171,19 +187,30 @@ export const RobotAssembly: React.FC = () => {
         })}
 
         {/* Onshape-Style Transform Gizmo with Magnetic Snapping on Release */}
-        {selectedPart && selectedObjRef.current && (
+        {selectedPart && selectedObj && (
           <TransformControls
-            object={selectedObjRef.current}
+            key={selectedPart.instanceId}
+            object={selectedObj}
             mode={gizmoMode}
             size={0.65}
+            onMouseDown={() => {
+              simRuntimeBus.orbitEnabled = false;
+            }}
             onMouseUp={() => {
-              const obj = selectedObjRef.current;
-              if (!obj) return;
+              simRuntimeBus.orbitEnabled = true;
               updatePartTransform(
                 selectedPart.instanceId,
                 {
-                  position: { x: obj.position.x, y: obj.position.y, z: obj.position.z },
-                  rotation: { x: obj.rotation.x, y: obj.rotation.y, z: obj.rotation.z },
+                  position: {
+                    x: selectedObj.position.x,
+                    y: selectedObj.position.y,
+                    z: selectedObj.position.z,
+                  },
+                  rotation: {
+                    x: selectedObj.rotation.x,
+                    y: selectedObj.rotation.y,
+                    z: selectedObj.rotation.z,
+                  },
                 },
                 gizmoMode === 'translate',
                 true
@@ -255,12 +282,16 @@ export const RobotAssembly: React.FC = () => {
         ))}
 
         {/* Articulated Rotating Turret + Shooter + Limelight Group */}
-        <group position={[0, 0, -0.025]}>
+        <group position={[turretPivot[0], 0, turretPivot[1]]}>
           <group ref={turretGroupRef}>
             {turretParts.map((part) => (
               <group
                 key={part.instanceId}
-                position={[part.position.x, part.position.y, part.position.z + 0.025]}
+                position={[
+                  part.position.x - turretPivot[0],
+                  part.position.y,
+                  part.position.z - turretPivot[1],
+                ]}
                 rotation={[part.rotation.x, part.rotation.y, part.rotation.z]}
                 scale={[part.scale.x, part.scale.y, part.scale.z]}
               >

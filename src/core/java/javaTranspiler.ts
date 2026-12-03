@@ -48,23 +48,34 @@ export function transpileFtcJava(source: string): TranspileResult {
     // 4. Rewrite method signatures inside class
     // public void runOpMode() throws InterruptedException { -> async function runOpMode() {
     code = code.replace(
-      /(?:public|private|protected)?\s*(?:static\s+)?void\s+(\w+)\s*\(([^)]*)\)\s*(?:throws\s+[\w,\s]+)?\s*\{/g,
+      /(?:(?:public|private|protected)\s+)?(?:static\s+)?void\s+(\w+)\s*\(([^)]*)\)\s*(?:throws\s+[\w,\s]+)?\s*\{/g,
       (_m, fnName: string, params: string) => {
         const cleanParams = stripParamTypes(params);
         return `async function ${fnName}(${cleanParams}) {`;
       }
     );
 
-    // Typed helper methods (e.g. private double clamp(double v, double lo, double hi) {)
+    // Typed helper methods (including package-private helpers like: double clamp(double v, double lo, double hi) {)
+    const retTypes =
+      'double|float|int|long|short|byte|boolean|String|Pose|Point|LLResult|Pose2D|Pose3D|Path|PathChain|List|ArrayList';
     code = code.replace(
-      /(?:public|private|protected)\s+(?:static\s+)?(?:final\s+)?(?:double|float|int|long|boolean|String|Pose|Point|LLResult|void)\s+(\w+)\s*\(([^)]*)\)\s*\{/g,
-      (_m, fnName: string, params: string) => {
+      new RegExp(
+        `(^|[;{\\n])([ \\t]*)(?:(?:public|private|protected|static|final)\\s+)*(?:${retTypes})(?:<[^>]+>)?(?:\\s*\\[\\s*\\])?\\s+(\\w+)\\s*\\(([^)]*)\\)\\s*(?:throws\\s+[\\w,\\s]+)?\\{`,
+        'gm'
+      ),
+      (_m, lead: string, indent: string, fnName: string, params: string) => {
         const cleanParams = stripParamTypes(params);
-        return `function ${fnName}(${cleanParams}) {`;
+        return `${lead}${indent}function ${fnName}(${cleanParams}) {`;
       }
     );
 
-    // 5. Rewrite Java typed variable & field declarations -> let
+    // 4b. Rewrite Java enhanced for-each loops: for (LynxModule hub : allHubs) -> for (const hub of allHubs)
+    code = code.replace(
+      /for\s*\(\s*(?:final\s+)?[A-Za-z_]\w*(?:<[^>]+>)?(?:\[\])?\s+([A-Za-z_]\w*)\s*:\s*([^)]+)\)/g,
+      'for (const $1 of $2)'
+    );
+
+    // 5. Rewrite Java typed variable & field declarations (including generics like List<LynxModule>) -> let
     const javaTypes = [
       'double',
       'float',
@@ -76,6 +87,11 @@ export function transpileFtcJava(source: string): TranspileResult {
       'char',
       'String',
       'var',
+      'List',
+      'ArrayList',
+      'Map',
+      'HashMap',
+      'Set',
       'DcMotor',
       'DcMotorEx',
       'Servo',
@@ -102,7 +118,7 @@ export function transpileFtcJava(source: string): TranspileResult {
     ].join('|');
 
     const declRegex = new RegExp(
-      `(^|[;{\\n])([ \\t]*)(?:(?:public|private|protected|static|final)\\s+)*(?:${javaTypes})(?:\\s*\\[\\s*\\])?\\s+([A-Za-z_]\\w*)(?=\\s*[=;,])`,
+      `(^|[;{\\n])([ \\t]*)(?:(?:public|private|protected|static|final)\\s+)*(?:${javaTypes})(?:<[^>]+>)?(?:\\s*\\[\\s*\\])?\\s+([A-Za-z_]\\w*)(?=\\s*[=;,])`,
       'gm'
     );
     code = code.replace(declRegex, '$1$2let $3');
@@ -112,6 +128,17 @@ export function transpileFtcJava(source: string): TranspileResult {
       /for\s*\(\s*(?:int|double|float|long)\s+([A-Za-z_]\w*)/g,
       'for (let $1'
     );
+
+    // 5b. Rewrite Java primitive casts: (int) expr -> Math.trunc(expr), (double) expr -> Number(expr)
+    code = code
+      .replace(/\(\s*(?:int|long|short|byte)\s*\)\s*(\([^)]*\)|[A-Za-z0-9_$.]+)/g, 'Math.trunc($1)')
+      .replace(/\(\s*(?:double|float)\s*\)\s*(\([^)]*\)|[A-Za-z0-9_$.]+)/g, 'Number($1)');
+
+    // 5c. Rewrite Java standard library helpers not present on JS Math / String
+    code = code
+      .replace(/\bMath\.toRadians\s*\(/g, '__ftc.toRadians(')
+      .replace(/\bMath\.toDegrees\s*\(/g, '__ftc.toDegrees(')
+      .replace(/\bString\.format\s*\(/g, '__ftc.format(');
 
     // 6. Rewrite blocking LinearOpMode calls into awaitable runtime calls
     code = code

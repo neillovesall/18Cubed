@@ -44,7 +44,9 @@ export function buildAutoHardwareMap(
       // Preserve explicit canonical names from base presets (frontLeft, frontRight, etc.)
       const canonicalDriveNames = new Set(['frontLeft', 'frontRight', 'backLeft', 'backRight']);
       const preferredName = canonicalDriveNames.has(part.name)
-        ? part.name
+        ? binding.deviceType === 'motor'
+          ? part.name
+          : `${part.name}${binding.deviceType === 'servo' ? 'Steer' : 'Aux'}`
         : binding.defaultName;
       const deviceName = uniqueName(preferredName);
 

@@ -23,10 +23,14 @@ export const ProceduralPartMesh: React.FC<ProceduralPartMeshProps> = React.memo(
 
     useEffect(() => {
       if (!part.customMeshId) {
-        setCustomGeom(null);
+        setCustomGeom((prev) => {
+          prev?.dispose();
+          return null;
+        });
         return;
       }
       let cancelled = false;
+      let createdGeom: THREE.BufferGeometry | null = null;
       const buildGeom = (positions: Float32Array, normals: Float32Array, indices?: Uint32Array) => {
         const g = new THREE.BufferGeometry();
         g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -43,16 +47,25 @@ export const ProceduralPartMesh: React.FC<ProceduralPartMeshProps> = React.memo(
 
       const mem = getMeshFromMemory(part.customMeshId);
       if (mem) {
-        setCustomGeom(buildGeom(mem.positions, mem.normals, mem.indices));
-        return;
+        createdGeom = buildGeom(mem.positions, mem.normals, mem.indices);
+        setCustomGeom((prev) => {
+          prev?.dispose();
+          return createdGeom;
+        });
+      } else {
+        loadMeshFromCache(part.customMeshId).then((loaded) => {
+          if (!cancelled && loaded) {
+            createdGeom = buildGeom(loaded.positions, loaded.normals, loaded.indices);
+            setCustomGeom((prev) => {
+              prev?.dispose();
+              return createdGeom;
+            });
+          }
+        });
       }
-      loadMeshFromCache(part.customMeshId).then((loaded) => {
-        if (!cancelled && loaded) {
-          setCustomGeom(buildGeom(loaded.positions, loaded.normals, loaded.indices));
-        }
-      });
       return () => {
         cancelled = true;
+        createdGeom?.dispose();
       };
     }, [part.customMeshId]);
 
@@ -423,7 +436,7 @@ export const ProceduralPartMesh: React.FC<ProceduralPartMeshProps> = React.memo(
           );
         }
       }
-    }, [baseColor, colliding, customGeom, dims, emissive, emissiveIntensity, metalness, roughness, shape]);
+    }, [baseColor, colliding, customGeom, dims, emissive, emissiveIntensity, metalness, onSelect, part.instanceId, roughness, shape]);
 
     return content;
   }

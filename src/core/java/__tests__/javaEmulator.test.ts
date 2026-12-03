@@ -93,4 +93,50 @@ describe('FTC Java Transpiler & Pluggable WASM JVM Adapter', () => {
     expect(result.classesLoaded).toBe(2);
     expect(adapter.getLoadedJars()).toContain('CustomTeamLib.jar');
   });
+
+  it('transpiles real FTC Java idioms (List<LynxModule>, for-each, Math.toRadians, casts, package-private helpers)', () => {
+    const realTeamJava = `
+      package org.firstinspires.ftc.teamcode;
+      import java.util.List;
+      import com.qualcomm.hardware.lynx.LynxModule;
+      import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
+      import com.qualcomm.robotcore.hardware.DcMotorEx;
+
+      @TeleOp(name="Real Team OpMode")
+      public class RealTeamOpMode extends LinearOpMode {
+          private static final double MAX_SPEED = 0.85;
+
+          @Override
+          public void runOpMode() {
+              List<LynxModule> allHubs = hardwareMap.getAll(LynxModule.class);
+              for (LynxModule hub : allHubs) {
+                  hub.setBulkCachingMode(LynxModule.BulkCachingMode.MANUAL);
+              }
+              DcMotorEx fl = hardwareMap.get(DcMotorEx.class, "frontLeft");
+              double heading = Math.toRadians(90.0);
+              int ticks = (int) (heading * 100.0);
+              double x = 1.0, y = 2.0;
+              waitForStart();
+              while (opModeIsActive()) {
+                  for (LynxModule hub : allHubs) {
+                      hub.clearBulkCache();
+                  }
+                  fl.setPower(clamp(x - y, -MAX_SPEED, MAX_SPEED));
+                  telemetry.addData("Pos", "%.2f", (double) ticks);
+                  telemetry.update();
+              }
+          }
+
+          double clamp(double val, double min, double max) {
+              return Math.max(min, Math.min(max, val));
+          }
+      }
+    `;
+    const res = transpileFtcJava(realTeamJava);
+    expect(res.success, res.error).toBe(true);
+    expect(res.jsBody).toContain('for (const hub of allHubs)');
+    expect(res.jsBody).toContain('__ftc.toRadians(');
+    expect(res.jsBody).toContain('Math.trunc(');
+    expect(res.jsBody).toContain('function clamp(');
+  });
 });

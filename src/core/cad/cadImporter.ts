@@ -77,9 +77,17 @@ async function importStepViaWorker(fileName: string, buffer: ArrayBuffer): Promi
   const worker = getStepWorker();
 
   return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      worker.removeEventListener('message', onMsg);
+      worker.removeEventListener('error', onErr);
+    };
+    const onErr = (ev: ErrorEvent) => {
+      cleanup();
+      reject(new Error(ev.message || 'OpenCascade STEP Worker failed to initialize'));
+    };
     const onMsg = (ev: MessageEvent) => {
       if (ev.data?.id !== id) return;
-      worker.removeEventListener('message', onMsg);
+      cleanup();
       if (!ev.data.success) {
         reject(new Error(ev.data.error ?? 'STEP import failed'));
         return;
@@ -98,6 +106,7 @@ async function importStepViaWorker(fileName: string, buffer: ArrayBuffer): Promi
       });
     };
     worker.addEventListener('message', onMsg);
+    worker.addEventListener('error', onErr);
     worker.postMessage({ id, fileName, buffer }, [buffer]);
   });
 }
@@ -132,16 +141,43 @@ export async function importCadFile(file: File): Promise<ImportedMeshData> {
   } else if (lower.endsWith('.3mf')) {
     const loader = new ThreeMFLoader();
     const group = loader.parse(buffer);
-    let firstGeom: THREE.BufferGeometry | null = null;
+    group.updateMatrixWorld(true);
+    const collected: THREE.BufferGeometry[] = [];
     group.traverse((obj) => {
-      if (!firstGeom && obj instanceof THREE.Mesh && obj.geometry instanceof THREE.BufferGeometry) {
-        firstGeom = obj.geometry;
+      if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.BufferGeometry) {
+        const cloned = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
+        cloned.applyMatrix4(obj.matrixWorld);
+        if (!cloned.attributes.normal) cloned.computeVertexNormals();
+        collected.push(cloned);
       }
     });
-    if (!firstGeom) {
+    if (collected.length === 0) {
       throw new Error('No mesh geometry found inside 3MF archive.');
     }
-    const normalized = normalizeGeometry(firstGeom);
+    let totalVerts = 0;
+    for (const g of collected) totalVerts += g.attributes.position.count;
+    const mergedPos = new Float32Array(totalVerts * 3);
+    const mergedNorm = new Float32Array(totalVerts * 3);
+    let offset = 0;
+    for (const g of collected) {
+      const p = g.attributes.position;
+      const n = g.attributes.normal;
+      for (let i = 0; i < p.count; i++) {
+        mergedPos[(offset + i) * 3] = p.getX(i);
+        mergedPos[(offset + i) * 3 + 1] = p.getY(i);
+        mergedPos[(offset + i) * 3 + 2] = p.getZ(i);
+        mergedNorm[(offset + i) * 3] = n ? n.getX(i) : 0;
+        mergedNorm[(offset + i) * 3 + 1] = n ? n.getY(i) : 1;
+        mergedNorm[(offset + i) * 3 + 2] = n ? n.getZ(i) : 0;
+      }
+      offset += p.count;
+      g.dispose();
+    }
+    const mergedGeom = new THREE.BufferGeometry();
+    mergedGeom.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+    mergedGeom.setAttribute('normal', new THREE.BufferAttribute(mergedNorm, 3));
+    const normalized = normalizeGeometry(mergedGeom);
+    mergedGeom.dispose();
     meshData = {
       id: `mesh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       fileName: file.name,

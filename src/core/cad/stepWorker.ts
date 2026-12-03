@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import occtWasmUrl from 'occt-import-js/dist/occt-import-js.wasm?url';
 import { detectMountingHoles } from './holeDetector';
 
 interface StepWorkerRequest {
@@ -20,7 +21,9 @@ interface OcctImportResult {
   meshes: OcctMesh[];
 }
 
-type OcctInitFn = () => Promise<{
+type OcctInitFn = (options?: {
+  locateFile?: (path: string) => string;
+}) => Promise<{
   ReadStepFile: (fileBuffer: Uint8Array, params: unknown) => OcctImportResult;
 }>;
 
@@ -32,7 +35,9 @@ async function getOcct() {
   if (!occtInstancePromise) {
     const mod = await import('occt-import-js');
     const init = (mod.default ?? mod) as unknown as OcctInitFn;
-    occtInstancePromise = init();
+    occtInstancePromise = init({
+      locateFile: (path: string) => (path.endsWith('.wasm') ? occtWasmUrl : path),
+    });
   }
   return occtInstancePromise;
 }

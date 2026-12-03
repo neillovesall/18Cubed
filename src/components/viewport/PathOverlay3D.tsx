@@ -1,9 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { Line } from '@react-three/drei';
 import { usePathStore } from '../../store/usePathStore';
-import { useSimStore } from '../../store/useSimStore';
+import { simRuntimeBus, useSimStore } from '../../store/useSimStore';
 import {
   getTotalPathDuration,
   sampleBezierPath,
@@ -35,7 +35,29 @@ export const PathOverlay3D: React.FC = () => {
 
   const ghostRef = useRef<THREE.Group>(null);
   const playTimeRef = useRef(ghostTimeSec);
-  playTimeRef.current = ghostTimeSec;
+  const uiSyncAccumRef = useRef(0);
+
+  // Sync playTimeRef when user scrubs the slider manually (while paused)
+  useEffect(() => {
+    if (!ghostPlaying) {
+      playTimeRef.current = ghostTimeSec;
+    }
+  }, [ghostPlaying, ghostTimeSec]);
+
+  // Disable OrbitControls while dragging waypoints/handles & guarantee cleanup on window pointerup
+  useEffect(() => {
+    simRuntimeBus.orbitEnabled = dragging === null;
+    if (!dragging) return;
+    const handleUp = () => {
+      setDragging(null);
+      simRuntimeBus.orbitEnabled = true;
+    };
+    window.addEventListener('pointerup', handleUp);
+    return () => {
+      window.removeEventListener('pointerup', handleUp);
+      simRuntimeBus.orbitEnabled = true;
+    };
+  }, [dragging]);
 
   const samples = useMemo(
     () => sampleBezierPath(waypoints, constraints, 28),
@@ -64,7 +86,12 @@ export const PathOverlay3D: React.FC = () => {
     if (ghostPlaying && totalDuration > 0.05) {
       t = (t + delta) % totalDuration;
       playTimeRef.current = t;
-      setGhostTimeSec(t);
+      // Throttle Zustand slider updates to ~15Hz so 3D viewport stays locked at 120 FPS
+      uiSyncAccumRef.current += delta;
+      if (uiSyncAccumRef.current >= 0.066) {
+        uiSyncAccumRef.current = 0;
+        setGhostTimeSec(t);
+      }
     }
 
     const pose = sampleGhostPoseAtTime(samples, t);

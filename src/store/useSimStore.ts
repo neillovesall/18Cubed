@@ -33,6 +33,7 @@ export const simRuntimeBus = {
   pendingResetCounter: 0,
   pendingPoseRequest: null as { worldX: number; worldZ: number; yawRad: number } | null,
   pendingHiveNudge: 0,
+  orbitEnabled: true,
   fps: 60,
   physicsHz: 120,
   pushTelemetrySample(sample: TelemetrySample) {

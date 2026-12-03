@@ -30,6 +30,7 @@ export default defineConfig({
         manualChunks: {
           three: ['three', 'three-mesh-bvh'],
           r3f: ['@react-three/fiber', '@react-three/drei'],
+          rapier: ['@dimforge/rapier3d-compat'],
           monaco: ['monaco-editor', '@monaco-editor/react'],
         },
       },

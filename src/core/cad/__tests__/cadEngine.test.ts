@@ -251,4 +251,63 @@ describe('CAD Geometry, Sizing, CoM, Collisions & BOM', () => {
     useCadStore.getState().redo();
     expect(useCadStore.getState().parts.length).toBe(countBeforeUndo);
   });
+
+  it('all 5 base frames x all subsystem loadout swaps are 18" legal and clash-free', () => {
+    const defaultIds = [
+      'intake_gb_wide',
+      'indexer_4ball_chute',
+      'turret_gb_120t',
+      'shooter_gb_dual',
+      'slides_gb_viper',
+      'vision_ll3a_pinpoint',
+    ];
+    for (const frame of BASE_FRAME_PRESETS) {
+      const baseParts: PlacedPart[] = frame.parts.map((p, i) => ({
+        ...p,
+        instanceId: `b_${i}`,
+      }));
+      for (const opt of SUBSYSTEM_LOADOUTS) {
+        const chosen = defaultIds.map((id) => {
+          const cur = SUBSYSTEM_LOADOUTS.find((o) => o.id === id)!;
+          return cur.slot === opt.slot ? opt.id : id;
+        });
+        const subParts: PlacedPart[] = chosen.flatMap((id) =>
+          (SUBSYSTEM_LOADOUTS.find((o) => o.id === id)?.parts ?? []).map((p, i) => ({
+            ...p,
+            instanceId: `${id}_${i}`,
+          }))
+        );
+        const all = [...baseParts, ...subParts];
+        const sizing = computeSizingCheck(all);
+        const clashes = computeCollisions(all);
+        expect(sizing.isLegal, `${frame.id} + ${opt.id} exceeded 18"`).toBe(true);
+        expect(clashes, `${frame.id} + ${opt.id} had clashes`).toHaveLength(0);
+      }
+    }
+  });
+
+  it('magnetically snaps rotated parts using full Euler XYZ mate transforms', () => {
+    const basePart: PlacedPart = {
+      instanceId: 'base',
+      partId: 'gb_1120_18hole',
+      name: 'Rotated Rail',
+      slot: 'chassis',
+      position: { x: 0, y: 0.1, z: 0 },
+      rotation: { x: 0, y: 0, z: Math.PI / 2 }, // local +Y becomes world -X
+      scale: { x: 1, y: 1, z: 1 },
+    };
+    const moving: PlacedPart = {
+      instanceId: 'top',
+      partId: 'gb_turret_ring_360', // height 0.048
+      name: 'Sideways Turret',
+      slot: 'turret',
+      position: { x: -0.06, y: 0.1, z: 0 },
+      rotation: { x: 0, y: 0, z: Math.PI / 2 }, // local -Y becomes world +X
+      scale: { x: 1, y: 1, z: 1 },
+    };
+    const res = computeMagneticSnap(moving, moving.position, [basePart], 'gobilda_8mm');
+    expect(res.snappedToPartId).toBe('base');
+    expect(res.position.x).toBeCloseTo(-0.048, 3);
+    expect(res.position.y).toBeCloseTo(0.1, 3);
+  });
 });

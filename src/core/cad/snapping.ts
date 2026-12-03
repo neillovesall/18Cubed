@@ -82,6 +82,35 @@ export interface MagneticSnapResult {
 }
 
 /**
+ * Rotates a 3D vector by Three.js Euler XYZ angles.
+ */
+function rotateEulerXYZ(v: Vec3, rot: Vec3): Vec3 {
+  const cx = Math.cos(rot.x);
+  const sx = Math.sin(rot.x);
+  const cy = Math.cos(rot.y);
+  const sy = Math.sin(rot.y);
+  const cz = Math.cos(rot.z);
+  const sz = Math.sin(rot.z);
+
+  // R = Rx(x) * Ry(y) * Rz(z) matching Three.js default Euler 'XYZ'
+  const m00 = cy * cz;
+  const m01 = -cy * sz;
+  const m02 = sy;
+  const m10 = cx * sz + sx * sy * cz;
+  const m11 = cx * cz - sx * sy * sz;
+  const m12 = -sx * cy;
+  const m20 = sx * sz - cx * sy * cz;
+  const m21 = sx * cz + cx * sy * sz;
+  const m22 = cx * cy;
+
+  return {
+    x: m00 * v.x + m01 * v.y + m02 * v.z,
+    y: m10 * v.x + m11 * v.y + m12 * v.z,
+    z: m20 * v.x + m21 * v.y + m22 * v.z,
+  };
+}
+
+/**
  * Attempts to magnetically snap a moving part's mate connector flush against any nearby
  * existing part's opposing mate connector, falling back to active grid quantization.
  */
@@ -111,21 +140,35 @@ export function computeMagneticSnap(
       : (targetManifest?.mates ?? []);
 
     for (const tm of targetMates) {
-      const twx = target.position.x + tm.position.x * target.scale.x;
-      const twy = target.position.y + tm.position.y * target.scale.y;
-      const twz = target.position.z + tm.position.z * target.scale.z;
+      const tmScaled: Vec3 = {
+        x: tm.position.x * target.scale.x,
+        y: tm.position.y * target.scale.y,
+        z: tm.position.z * target.scale.z,
+      };
+      const tmOff = rotateEulerXYZ(tmScaled, target.rotation);
+      const tmNorm = rotateEulerXYZ(tm.normal, target.rotation);
+      const twx = target.position.x + tmOff.x;
+      const twy = target.position.y + tmOff.y;
+      const twz = target.position.z + tmOff.z;
 
       for (const mm of movingMates) {
+        const mmNorm = rotateEulerXYZ(mm.normal, movingPart.rotation);
         // Opposing face normals dot product <= -0.7
         const dot =
-          tm.normal.x * mm.normal.x +
-          tm.normal.y * mm.normal.y +
-          tm.normal.z * mm.normal.z;
+          tmNorm.x * mmNorm.x +
+          tmNorm.y * mmNorm.y +
+          tmNorm.z * mmNorm.z;
         if (dot > -0.7) continue;
 
-        const mwx = candidatePos.x + mm.position.x * movingPart.scale.x;
-        const mwy = candidatePos.y + mm.position.y * movingPart.scale.y;
-        const mwz = candidatePos.z + mm.position.z * movingPart.scale.z;
+        const mmScaled: Vec3 = {
+          x: mm.position.x * movingPart.scale.x,
+          y: mm.position.y * movingPart.scale.y,
+          z: mm.position.z * movingPart.scale.z,
+        };
+        const mmOff = rotateEulerXYZ(mmScaled, movingPart.rotation);
+        const mwx = candidatePos.x + mmOff.x;
+        const mwy = candidatePos.y + mmOff.y;
+        const mwz = candidatePos.z + mmOff.z;
 
         const dx = twx - mwx;
         const dy = twy - mwy;

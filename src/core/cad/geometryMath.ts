@@ -154,7 +154,9 @@ export function computeCollisions(parts: PlacedPart[]): CollisionPair[] {
           (ma?.category === 'Structure' && mb?.category === 'Actuators') ||
           (mb?.category === 'Structure' && ma?.category === 'Actuators') ||
           (ma?.category === 'Structure' && mb?.category === 'Wheels') ||
-          (mb?.category === 'Structure' && ma?.category === 'Wheels')
+          (mb?.category === 'Structure' && ma?.category === 'Wheels') ||
+          (ma?.category === 'Structure' && mb?.category === 'Drivetrain') ||
+          (mb?.category === 'Structure' && ma?.category === 'Drivetrain')
         ) {
           continue;
         }
