@@ -1,0 +1,116 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #0b0d11;
+    --bg-panel: #11141b;
+    --bg-elevated: #171c26;
+    --bg-hover: #1f2633;
+    --border-subtle: #242c3b;
+    --border-strong: #334155;
+    --accent-amber: #f59e0b;
+    --accent-cyan: #38bdf8;
+    --accent-red: #ef4444;
+    --accent-green: #22c55e;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: 'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--bg-canvas);
+    color: #e2e8f0;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+/* Crisp engineering scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0d1016;
+}
+::-webkit-scrollbar-thumb {
+  background: #283244;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3b4963;
+}
+
+/* Precision technical grid overlay utility */
+.cad-panel {
+  background-color: #11141b;
+  border-color: #242c3b;
+}
+
+.cad-input {
+  background-color: #0b0e14;
+  border: 1px solid #263042;
+  color: #e2e8f0;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  padding: 3px 6px;
+  outline: none;
+  transition: border-color 0.12s ease;
+}
+
+.cad-input:focus {
+  border-color: #f59e0b;
+}
+
+.cad-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 4px;
+  padding: 5px 10px;
+  border: 1px solid #2a3447;
+  background-color: #161b24;
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.cad-btn:hover:not(:disabled) {
+  background-color: #1e2532;
+  border-color: #3d4b66;
+  color: #f8fafc;
+}
+
+.cad-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cad-btn-primary {
+  background-color: #d97706;
+  border-color: #f59e0b;
+  color: #0b0d11;
+  font-weight: 600;
+}
+
+.cad-btn-primary:hover:not(:disabled) {
+  background-color: #f59e0b;
+  border-color: #fbbf24;
+  color: #0b0d11;
+}
