@@ -28,10 +28,12 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          three: ['three', 'three-mesh-bvh'],
+          three: ['three', 'three-mesh-bvh', 'three-bvh-csg'],
           r3f: ['@react-three/fiber', '@react-three/drei'],
           rapier: ['@dimforge/rapier3d-compat'],
           monaco: ['monaco-editor', '@monaco-editor/react'],
+          javaparser: ['java-parser'],
+          ui: ['motion', '@phosphor-icons/react', '@radix-ui/react-dialog', '@radix-ui/react-tooltip', 'sonner'],
         },
       },
     },

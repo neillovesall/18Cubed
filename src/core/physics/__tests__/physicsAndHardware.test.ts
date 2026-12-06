@@ -7,6 +7,7 @@ import {
   solveMotorDynamics,
 } from '../hardwareSim';
 import { computeLimelight3A, LimelightLatencyBuffer } from '../sensors';
+import { computeDynamicAprilTags, HIVE_SPEC } from '../../../data/biobuzzField';
 import { BASE_FRAME_PRESETS } from '../../../data/starterLoadouts';
 import type { PlacedPart } from '../../../types/cad';
 import type { RobotControlInput } from '../../../types/simulation';
@@ -81,13 +82,36 @@ describe('Hardware Simulation, Auto-Wiring & Virtual Sensors', () => {
     );
   });
 
-  it('Limelight 3A detects North AprilTag #12 and latency buffer delays observations', () => {
-    // Robot at (0, 0, 0.2) facing +Z (yaw=0) looks directly at Center North Tag #12 (0, 0.36, 1.81)
-    const ll = computeLimelight3A(0, 0, 0.2, 0, 0, [], 25, false);
+  it('Limelight 3A detects official BIOBUZZ AprilTags (#30-45), enforces 54.5°×42° right-handed FOV, and delays observations', () => {
+    // Robot at (-0.44, 0, 1.35) facing Rear -Z (yaw=Math.PI) directly in front of Red Audience Cell Tags #34-37 (z=0.42, y=1.24).
+    // Blue Tag #38 (x=+0.20) sits at tx≈+30.6° > 27.25° half-HFOV so it MUST be rejected by exact 54.5° FOV!
+    const cal = { mountHeightM: 0.34, mountPitchDeg: 38, mountForwardM: 0.12 };
+    const ll = computeLimelight3A(-0.44, 0, 1.35, Math.PI, 0, [], 25, false, cal);
     expect(ll.valid).toBe(true);
-    expect(ll.tagId).toBe(12);
-    expect(Math.abs(ll.tx)).toBeLessThan(1.0);
+    expect(ll.botPoseValid).toBe(true);
+    expect(ll.tagId).toBeGreaterThanOrEqual(34);
+    expect(ll.tagId).toBeLessThanOrEqual(37);
+    expect(Math.abs(ll.tx)).toBeLessThan(12.0);
 
+    // Right-handed tx sign check: shift robot LEFT (-X = -0.68) so Red Cluster (-0.44..-0.20) sits to camera RIGHT => tx > 0!
+    const llRight = computeLimelight3A(-0.68, 0, 1.55, Math.PI, 0, [], 25, false, cal);
+    expect(llRight.valid).toBe(true);
+    expect(llRight.tagId).toBeGreaterThanOrEqual(34);
+    expect(llRight.tagId).toBeLessThanOrEqual(37);
+    expect(llRight.tx).toBeGreaterThan(8.0);
+
+    // Strict 54.5° H-FOV boundary check: turn camera 38° away from tag cluster (> 27.25° half-FOV) -> must reject!
+    const llOutOfFov = computeLimelight3A(-0.44, 0, 1.35, Math.PI + (42 * Math.PI) / 180, 0, [], 25, false, cal);
+    expect(llOutOfFov.valid).toBe(false);
+    expect(llOutOfFov.botPoseValid).toBe(false);
+
+    // Facing AWAY from all HIVE tags (yaw = 0 toward Audience wall): no lock & honest botPoseValid=false
+    const llAway = computeLimelight3A(-0.44, 0, 1.35, 0, 0, [], 25, false, cal);
+    expect(llAway.valid).toBe(false);
+    expect(llAway.botPoseValid).toBe(false);
+    expect(llAway.tagId).toBe(-1);
+
+    // Latency buffer delays observations accurately
     const buf = new LimelightLatencyBuffer();
     const first = buf.push(0, 25, { ...ll, tx: 10 });
     const delayed = buf.push(10, 25, { ...ll, tx: -5 });
@@ -112,10 +136,16 @@ describe('120Hz Rapier3D BIOBUZZ Field Physics Engine', () => {
 
     const initialPieces = engine.getGamePieces();
     expect(initialPieces).toHaveLength(56); // 40 pollen + 8 red nectar + 8 blue nectar
+    // Match score MUST start cleanly at 0-0 before any robot scores!
+    engine.stepFixed(PHYSICS_DT, NEUTRAL_CTRL);
+    const initScore = engine.getScore();
+    expect(initScore.redTotal).toBe(0);
+    expect(initScore.blueTotal).toBe(0);
+
     const startFrame = engine.getLiveFrame();
     expect(startFrame.heldPieceIds).toHaveLength(2); // 2 preloaded pieces
 
-    // Drive forward + strafe right on Mecanum for 0.5 seconds (60 fixed 120Hz ticks)
+    // Drive forward (-Z Rear) + strafe right (+X Blue) on Mecanum from starting yaw=Math.PI for 0.5s (60 ticks)
     const x0 = startFrame.robotX;
     const z0 = startFrame.robotZ;
     for (let i = 0; i < 60; i++) {
@@ -126,7 +156,7 @@ describe('120Hz Rapier3D BIOBUZZ Field Physics Engine', () => {
       });
     }
     const afterDrive = engine.getLiveFrame();
-    expect(afterDrive.robotZ).toBeGreaterThan(z0 + 0.25);
+    expect(afterDrive.robotZ).toBeLessThan(z0 - 0.25);
     expect(afterDrive.robotX).toBeGreaterThan(x0 + 0.12);
 
     // Spin up flywheel and fire a held Pollen piece
@@ -192,5 +222,34 @@ describe('120Hz Rapier3D BIOBUZZ Field Physics Engine', () => {
     }
     engine.dispose();
     expect(rpmAtFirstShot).toBeGreaterThan(3400);
+  });
+
+  it('dynamically moves AprilTags 30-45 with pivoting HIVE trays and respects mountHeightM calibration', () => {
+    const restTags = computeDynamicAprilTags(-HIVE_SPEC.restTiltRad, HIVE_SPEC.restTiltRad);
+    const tippedRedTags = computeDynamicAprilTags(HIVE_SPEC.restTiltRad, HIVE_SPEC.restTiltRad);
+
+    const restRedAud = restTags.find((t) => t.id === 34)!;
+    const tippedRedAud = tippedRedTags.find((t) => t.id === 34)!;
+    const tippedRedRear = tippedRedTags.find((t) => t.id === 30)!;
+
+    // At rest (-30 deg), Red Audience cell (#34) sits elevated (~1.27m); once tipped (+30 deg), it drops & Rear (#30) rises!
+    expect(restRedAud.y).toBeGreaterThan(1.2);
+    expect(tippedRedAud.y).toBeLessThan(restRedAud.y - 0.25);
+    expect(tippedRedRear.y).toBeGreaterThan(1.2);
+
+    // Changing mountHeightM calibration directly shifts Limelight 3A ty reading
+    const lowCam = computeLimelight3A(-0.44, 0, 1.35, Math.PI, 0, [], 0, false, {
+      mountHeightM: 0.24,
+      mountPitchDeg: 35,
+      mountForwardM: 0.12,
+    });
+    const highCam = computeLimelight3A(-0.44, 0, 1.35, Math.PI, 0, [], 0, false, {
+      mountHeightM: 0.44,
+      mountPitchDeg: 35,
+      mountForwardM: 0.12,
+    });
+    expect(lowCam.valid).toBe(true);
+    expect(highCam.valid).toBe(true);
+    expect(lowCam.ty).toBeGreaterThan(highCam.ty + 4.0);
   });
 });

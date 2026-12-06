@@ -1,64 +1,33 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
+import { toast } from 'sonner';
 import {
-  BIOBUZZ_APRILTAGS,
   FIELD_HALF_M,
   FIELD_SIZE_M,
   FLOWER_TARGETS,
   GARDEN_ZONES,
   HIVE_SPEC,
+  HIVE_TAG_LOCAL_Y_IN,
+  HIVE_TAG_LOCAL_Z_IN,
+  HIVE_TAG_X_OFFSETS_IN,
+  INCH_TO_M,
   NECTAR_RADIUS_M,
   POLLEN_RADIUS_M,
-  TILE_SIZE_M,
   WALL_HEIGHT_M,
 } from '../../data/biobuzzField';
 import { BiobuzzPhysicsEngine } from '../../core/physics/rapierEngine';
 import { sharedInputController } from '../../core/physics/inputController';
 import { useCadStore } from '../../store/useCadStore';
 import { simRuntimeBus, useSimStore } from '../../store/useSimStore';
+import { useUiStore } from '../../store/useUiStore';
+import { BiobuzzGlbField, loadBiobuzzElementGeometries, makeAprilTagTexture } from './BiobuzzGlbField';
 
 /**
- * Generates a crisp high-contrast procedural AprilTag 36h11-style fiducial texture
- * on an offscreen HTML5 canvas so each field tag (IDs 11-16) is visually distinct.
- */
-function makeAprilTagTexture(tagId: number): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(0, 0, size, size);
-    ctx.fillStyle = '#090b10';
-    ctx.fillRect(10, 10, size - 20, size - 20);
-    // 6x6 deterministic bit grid seeded by tagId
-    const cell = (size - 40) / 6;
-    for (let r = 0; r < 6; r++) {
-      for (let c = 0; c < 6; c++) {
-        const bit = ((tagId * 31 + r * 17 + c * 13 + r * c * 7) % 5) < 2;
-        if (bit) {
-          ctx.fillStyle = '#f8fafc';
-          ctx.fillRect(20 + c * cell, 20 + r * cell, cell + 0.5, cell + 0.5);
-        }
-      }
-    }
-    ctx.fillStyle = '#090b10';
-    ctx.font = 'bold 14px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(`ID ${tagId}`, size / 2, size - 1);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.NearestFilter;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/**
- * Regulation 12ft x 12ft BIOBUZZ 3D Field + 120Hz Rapier3D Physics Driver.
- * Uses 3 InstancedMesh batches (40 Pollen, 8 Red Nectar, 8 Blue Nectar) updated
- * directly via matrix buffers inside useFrame so 56 dynamic balls run at 120 FPS.
+ * Official 2026–2027 BIOBUZZ 3D Field + 120Hz Rapier3D Physics Driver.
+ * Renders the decimated official FIRST BIOBUZZ CAD GLB (`field.glb`) + perforated
+ * 26-hole Pollen & Nectar (`elements.glb`) with live bi-stable Red & Blue HIVE pivots
+ * (including mounted AprilTags 30–45 pivoting with the trays) and automatic procedural fallback.
  */
 export const BiobuzzFieldScene: React.FC = () => {
   const driveType = useCadStore((s) => s.driveType);
@@ -67,16 +36,38 @@ export const BiobuzzFieldScene: React.FC = () => {
 
   const hubMode = useSimStore((s) => s.hubMode);
   const realism = useSimStore((s) => s.realism);
+  const limelightCalibration = useSimStore((s) => s.limelightCalibration);
+  const updateLimelightCalibration = useSimStore((s) => s.updateLimelightCalibration);
+  const pidGains = useSimStore((s) => s.pidGains);
+  const flowersUnlocked = useSimStore((s) => s.flowersUnlocked);
   const fieldCentric = useSimStore((s) => s.fieldCentric);
   const setScore = useSimStore((s) => s.setScore);
   const setHudSnapshot = useSimStore((s) => s.setHudSnapshot);
   const tickMatchTimer = useSimStore((s) => s.tickMatchTimer);
+  const theme = useUiStore((s) => s.theme);
+  const graphicsQuality = useUiStore((s) => s.graphicsQuality);
+  const setGraphicsQuality = useUiStore((s) => s.setGraphicsQuality);
+  const lowFpsPromptDismissed = useUiStore((s) => s.lowFpsPromptDismissed);
+  const dismissLowFpsPrompt = useUiStore((s) => s.dismissLowFpsPrompt);
+  const isLightTheme = theme === 'light';
+  const useGlbField = graphicsQuality !== 'performance';
+  const usePerforatedBalls = graphicsQuality === 'high';
 
   const engineRef = useRef<BiobuzzPhysicsEngine | null>(null);
   const lastResetCounterRef = useRef<number>(simRuntimeBus.pendingResetCounter);
+  const lastCadLlYRef = useRef<number | null>(null);
 
-  const hiveBeamRef = useRef<THREE.Group>(null);
-  const hiveLedMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const glbRedTrayRef = useRef<THREE.Group | null>(null);
+  const glbBlueTrayRef = useRef<THREE.Group | null>(null);
+  const fallbackRedTrayRef = useRef<THREE.Group>(null);
+  const fallbackBlueTrayRef = useRef<THREE.Group>(null);
+  const [glbLoaded, setGlbLoaded] = useState(false);
+
+  // Official perforated 26-hole Pollen & Nectar BufferGeometries (from elements.glb)
+  const [elementGeoms, setElementGeoms] = useState<{
+    pollen: THREE.BufferGeometry;
+    nectar: THREE.BufferGeometry;
+  } | null>(null);
 
   const pollenInstRef = useRef<THREE.InstancedMesh>(null);
   const nectarRedInstRef = useRef<THREE.InstancedMesh>(null);
@@ -85,15 +76,67 @@ export const BiobuzzFieldScene: React.FC = () => {
   const dummyObj = useMemo(() => new THREE.Object3D(), []);
   const hudTimerRef = useRef(0);
   const fpsCounterRef = useRef({ frames: 0, elapsed: 0, value: 60 });
+  const lowFpsSecondsRef = useRef(0);
+  const lowFpsPromptShownRef = useRef(false);
 
-  // Pre-build AprilTag textures once
-  const tagTextures = useMemo(() => {
+  // Reset FPS safeguard accumulator whenever user changes graphics quality
+  useEffect(() => {
+    lowFpsSecondsRef.current = 0;
+  }, [graphicsQuality]);
+
+  // Lightweight LOD ball geometries (12x10 for Balanced, 10x8 for Performance — saves ~119k tris/frame!)
+  const balancedPollenGeom = useMemo(() => new THREE.SphereGeometry(POLLEN_RADIUS_M, 12, 10), []);
+  const balancedNectarGeom = useMemo(() => new THREE.SphereGeometry(NECTAR_RADIUS_M, 12, 10), []);
+  const perfPollenGeom = useMemo(() => new THREE.SphereGeometry(POLLEN_RADIUS_M, 10, 8), []);
+  const perfNectarGeom = useMemo(() => new THREE.SphereGeometry(NECTAR_RADIUS_M, 10, 8), []);
+
+  useEffect(() => {
+    return () => {
+      balancedPollenGeom.dispose();
+      balancedNectarGeom.dispose();
+      perfPollenGeom.dispose();
+      perfNectarGeom.dispose();
+    };
+  }, [balancedPollenGeom, balancedNectarGeom, perfPollenGeom, perfNectarGeom]);
+
+  useEffect(() => {
+    if (!usePerforatedBalls) return;
+    let active = true;
+    loadBiobuzzElementGeometries().then((loaded) => {
+      if (active && loaded) setElementGeoms(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [usePerforatedBalls]);
+
+  const handleGlbTraysReady = useCallback(
+    (trays: { red: THREE.Group | null; blue: THREE.Group | null; loaded: boolean }) => {
+      glbRedTrayRef.current = trays.red;
+      glbBlueTrayRef.current = trays.blue;
+      setGlbLoaded(trays.loaded);
+    },
+    []
+  );
+
+  const showProceduralField = !useGlbField || !glbLoaded;
+
+  // Lazily allocate procedural AprilTag textures ONLY when Performance/fallback field is active, and dispose cleanly
+  const [proceduralTagTextures, setProceduralTagTextures] = useState<Record<number, THREE.CanvasTexture>>({});
+  useEffect(() => {
+    if (!showProceduralField) return;
     const map: Record<number, THREE.CanvasTexture> = {};
-    for (const tag of BIOBUZZ_APRILTAGS) {
-      map[tag.id] = makeAprilTagTexture(tag.id);
+    for (let id = 30; id <= 45; id++) {
+      map[id] = makeAprilTagTexture(id);
     }
-    return map;
-  }, []);
+    setProceduralTagTextures(map);
+    return () => {
+      for (const tex of Object.values(map)) {
+        tex.dispose();
+      }
+      setProceduralTagTextures({});
+    };
+  }, [showProceduralField]);
 
   // Initialize Rapier3D physics engine once
   useEffect(() => {
@@ -102,13 +145,14 @@ export const BiobuzzFieldScene: React.FC = () => {
     engine
       .init({
         driveType,
-        robotMassKg: Math.max(6.5, com.totalMassKg + 3.0),
-        hasTurret: parts.some((p) => p.slot === 'turret'),
-        hasShooter: parts.some((p) => p.slot === 'shooter'),
-        hasSlides: parts.some((p) => p.slot === 'slides'),
-        hasIntake: parts.some((p) => p.slot === 'intake'),
+        robotMassKg: Math.max(6.5, com.totalMassKg + 2.5),
+        hasTurret: parts.some((p) => p.slot === 'turret' && !p.hidden),
+        hasShooter: parts.some((p) => p.slot === 'shooter' && !p.hidden),
+        hasSlides: parts.some((p) => p.slot === 'slides' && !p.hidden),
+        hasIntake: parts.some((p) => p.slot === 'intake' && !p.hidden),
         hubMode,
         realism,
+        limelightCal: limelightCalibration,
       })
       .then(() => {
         if (disposed) {
@@ -128,38 +172,76 @@ export const BiobuzzFieldScene: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync robot CAD & realism changes seamlessly into live physics without rebuilding field
+  // Sync CAD Limelight Y changes into calibration store ONLY when user moves the CAD part,
+  // so adjusting the Mount Height slider inside LimelightPip always takes live effect!
+  useEffect(() => {
+    const llPart = parts.find((p) => p.partId === 'limelight_3a' && !p.hidden);
+    if (!llPart) return;
+    if (lastCadLlYRef.current !== null && Math.abs(llPart.position.y - lastCadLlYRef.current) > 0.002) {
+      updateLimelightCalibration({ mountHeightM: llPart.position.y });
+    }
+    lastCadLlYRef.current = llPart.position.y;
+  }, [parts, updateLimelightCalibration]);
+
+  // Sync CAD changes, Limelight calibration, live PID gains & realism seamlessly into physics
   useEffect(() => {
     engineRef.current?.applyRobotConfig({
       driveType,
-      robotMassKg: Math.max(6.5, com.totalMassKg + 3.0),
-      hasTurret: parts.some((p) => p.slot === 'turret'),
-      hasShooter: parts.some((p) => p.slot === 'shooter'),
-      hasSlides: parts.some((p) => p.slot === 'slides'),
-      hasIntake: parts.some((p) => p.slot === 'intake'),
+      robotMassKg: Math.max(6.5, com.totalMassKg + 2.5),
+      hasTurret: parts.some((p) => p.slot === 'turret' && !p.hidden),
+      hasShooter: parts.some((p) => p.slot === 'shooter' && !p.hidden),
+      hasSlides: parts.some((p) => p.slot === 'slides' && !p.hidden),
+      hasIntake: parts.some((p) => p.slot === 'intake' && !p.hidden),
       hubMode,
       realism,
+      limelightCal: limelightCalibration,
+      flowersUnlocked,
+      pidGains,
     });
-  }, [com.totalMassKg, driveType, hubMode, parts, realism]);
+  }, [com.totalMassKg, driveType, flowersUnlocked, hubMode, limelightCalibration, parts, pidGains, realism]);
 
   // 120Hz Physics + InstancedMesh GPU sync loop (0 React setStates per frame!)
   useFrame((_, delta) => {
     const engine = engineRef.current;
     if (!engine) return;
 
-    // Track real FPS
     fpsCounterRef.current.frames += 1;
     fpsCounterRef.current.elapsed += delta;
     if (fpsCounterRef.current.elapsed >= 0.5) {
-      fpsCounterRef.current.value = Math.round(
-        fpsCounterRef.current.frames / fpsCounterRef.current.elapsed
-      );
-      simRuntimeBus.fps = fpsCounterRef.current.value;
+      const windowElapsed = fpsCounterRef.current.elapsed;
+      const measuredFps = Math.round(fpsCounterRef.current.frames / windowElapsed);
+      fpsCounterRef.current.value = measuredFps;
+      simRuntimeBus.fps = measuredFps;
       fpsCounterRef.current.frames = 0;
       fpsCounterRef.current.elapsed = 0;
+
+      // Auto-Performance Safeguard: if sustained FPS < 22 for >= 3.5s in High CAD mode
+      // (including 0-1 FPS stalls on software/integrated GPUs), offer 1-click Performance LOD
+      if (
+        graphicsQuality === 'high' &&
+        !lowFpsPromptDismissed &&
+        !lowFpsPromptShownRef.current
+      ) {
+        if (measuredFps < 22) {
+          lowFpsSecondsRef.current += windowElapsed;
+          if (lowFpsSecondsRef.current >= 3.5) {
+            lowFpsPromptShownRef.current = true;
+            toast.warning(`Low framerate detected (${measuredFps} FPS on 401k-tri CAD field)`, {
+              description: 'Switch to Performance LOD (~15k tris, 96% lighter) for smooth 60 FPS on integrated GPUs.',
+              duration: 9000,
+              action: {
+                label: 'Use Performance LOD',
+                onClick: () => setGraphicsQuality('performance'),
+              },
+              onDismiss: () => dismissLowFpsPrompt(),
+            });
+          }
+        } else {
+          lowFpsSecondsRef.current = 0;
+        }
+      }
     }
 
-    // Check reset / pose / hive test nudge requests
     if (simRuntimeBus.pendingResetCounter !== lastResetCounterRef.current) {
       lastResetCounterRef.current = simRuntimeBus.pendingResetCounter;
       engine.reset();
@@ -174,7 +256,6 @@ export const BiobuzzFieldScene: React.FC = () => {
       simRuntimeBus.pendingHiveNudge = 0;
     }
 
-    // Step Rapier3D physics
     const ctrl = sharedInputController.sampleControlInput(fieldCentric);
     engine.step(delta, ctrl);
 
@@ -183,21 +264,18 @@ export const BiobuzzFieldScene: React.FC = () => {
     simRuntimeBus.liveFrame = frame;
     simRuntimeBus.pieces = pieces;
 
-    // Update tipping HIVE beam rotation directly on Three.js ref
-    if (hiveBeamRef.current) {
-      hiveBeamRef.current.rotation.z = frame.hive.tiltRad;
+    // Drive REAL GLB Red & Blue HIVE trays directly around exact CAD hinges (trays in field.glb are modeled horizontal 0°)
+    if (glbRedTrayRef.current) {
+      glbRedTrayRef.current.rotation.x = frame.hive.red.tiltRad;
     }
-    if (hiveLedMatRef.current) {
-      if (frame.hive.tippedAlliance === 'red') {
-        hiveLedMatRef.current.color.set('#ef4444');
-        hiveLedMatRef.current.emissive.set('#dc2626');
-      } else if (frame.hive.tippedAlliance === 'blue') {
-        hiveLedMatRef.current.color.set('#3b82f6');
-        hiveLedMatRef.current.emissive.set('#2563eb');
-      } else {
-        hiveLedMatRef.current.color.set('#f59e0b');
-        hiveLedMatRef.current.emissive.set('#92400e');
-      }
+    if (glbBlueTrayRef.current) {
+      glbBlueTrayRef.current.rotation.x = frame.hive.blue.tiltRad;
+    }
+    if (fallbackRedTrayRef.current) {
+      fallbackRedTrayRef.current.rotation.x = frame.hive.red.tiltRad;
+    }
+    if (fallbackBlueTrayRef.current) {
+      fallbackBlueTrayRef.current.rotation.x = frame.hive.blue.tiltRad;
     }
 
     // Update all 56 Pollen & Nectar InstancedMesh transforms in 3 GPU uploads
@@ -224,7 +302,6 @@ export const BiobuzzFieldScene: React.FC = () => {
     if (nectarRedInstRef.current) nectarRedInstRef.current.instanceMatrix.needsUpdate = true;
     if (nectarBlueInstRef.current) nectarBlueInstRef.current.instanceMatrix.needsUpdate = true;
 
-    // Push high-rate telemetry sample for Canvas charts (~30Hz) & throttled HUD React state (~10Hz)
     hudTimerRef.current += delta;
     if (hudTimerRef.current >= 0.08) {
       const dtHud = hudTimerRef.current;
@@ -258,13 +335,18 @@ export const BiobuzzFieldScene: React.FC = () => {
         batteryVoltageV: frame.batteryVoltageV,
         totalCurrentA: frame.totalCurrentA,
         loopTimeMs: frame.loopTimeMs,
-        hiveTiltDeg: Math.round(((frame.hive.tiltRad * 180) / Math.PI) * 10) / 10,
+        hiveTiltDeg: Math.round(((frame.hive.red.tiltRad * 180) / Math.PI) * 10) / 10,
+        redHiveTiltDeg: Math.round(((frame.hive.red.tiltRad * 180) / Math.PI) * 10) / 10,
+        blueHiveTiltDeg: Math.round(((frame.hive.blue.tiltRad * 180) / Math.PI) * 10) / 10,
+        redHiveLoadG: frame.hive.red.loadGrams,
+        blueHiveLoadG: frame.hive.blue.loadGrams,
         hiveTipped: frame.hive.tippedAlliance,
         limelightValid: frame.limelight.valid,
         limelightTagId: frame.limelight.tagId,
         limelightTx: frame.limelight.tx,
         limelightTy: frame.limelight.ty,
         limelightTa: frame.limelight.ta,
+        limelightBotPoseValid: frame.limelight.botPoseValid,
         limelightPoseXIn: frame.limelight.botPoseXIn,
         limelightPoseYIn: frame.limelight.botPoseYIn,
         limelightPoseHdg: frame.limelight.botPoseHeadingDeg,
@@ -273,198 +355,252 @@ export const BiobuzzFieldScene: React.FC = () => {
         neuralTy: frame.limelight.neuralTy,
         pinpointXIn: frame.pinpoint.xIn,
         pinpointYIn: frame.pinpoint.yIn,
-        pinpointHdgDeg: Math.round((((frame.pinpoint.headingRad * 180) / Math.PI) % 360 + 360) % 360 * 10) / 10,
+        pinpointHdgDeg:
+          Math.round(((((frame.pinpoint.headingRad * 180) / Math.PI) % 360 + 360) % 360) * 10) / 10,
         fps: fpsCounterRef.current.value,
       });
     }
   });
 
-  // Precompute 6x6 foam tile coordinates
-  const tileCoords = useMemo(() => {
-    const arr: { x: number; z: number; alt: boolean }[] = [];
-    for (let ix = 0; ix < 6; ix++) {
-      for (let iz = 0; iz < 6; iz++) {
-        arr.push({
-          x: -FIELD_HALF_M + (ix + 0.5) * TILE_SIZE_M,
-          z: -FIELD_HALF_M + (iz + 0.5) * TILE_SIZE_M,
-          alt: (ix + iz) % 2 === 0,
-        });
+  const floorTileTexture = useMemo(() => {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const cell = size / 6;
+      for (let ix = 0; ix < 6; ix++) {
+        for (let iz = 0; iz < 6; iz++) {
+          const alt = (ix + iz) % 2 === 0;
+          ctx.fillStyle = isLightTheme
+            ? alt ? '#4b5563' : '#3f4754'
+            : alt ? '#222732' : '#1d222c';
+          ctx.fillRect(ix * cell, iz * cell, cell, cell);
+          ctx.strokeStyle = isLightTheme ? 'rgba(15,23,42,0.18)' : 'rgba(255,255,255,0.06)';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(ix * cell + 0.5, iz * cell + 0.5, cell - 1, cell - 1);
+        }
       }
     }
-    return arr;
-  }, []);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.magFilter = THREE.NearestFilter;
+    tex.needsUpdate = true;
+    return tex;
+  }, [isLightTheme]);
+
+  useEffect(() => {
+    return () => {
+      floorTileTexture.dispose();
+    };
+  }, [floorTileTexture]);
+
+  const pollenGeo =
+    usePerforatedBalls && elementGeoms
+      ? elementGeoms.pollen
+      : graphicsQuality === 'performance'
+        ? perfPollenGeom
+        : balancedPollenGeom;
+  const nectarGeo =
+    usePerforatedBalls && elementGeoms
+      ? elementGeoms.nectar
+      : graphicsQuality === 'performance'
+        ? perfNectarGeom
+        : balancedNectarGeom;
+
+  const localTagYOffsetM = (HIVE_TAG_LOCAL_Z_IN - HIVE_SPEC.pivotHeightM / INCH_TO_M) * INCH_TO_M - 0.004;
+  const localTagZOffsetM = HIVE_TAG_LOCAL_Y_IN * INCH_TO_M;
+  const tagSizeM = 3.25 * INCH_TO_M;
 
   return (
     <group>
-      {/* 6x6 FTC Foam Interlocking Tiles (12ft x 12ft) */}
-      {tileCoords.map((t, i) => (
-        <mesh key={i} position={[t.x, -0.008, t.z]} receiveShadow>
-          <boxGeometry args={[TILE_SIZE_M - 0.004, 0.016, TILE_SIZE_M - 0.004]} />
-          <meshStandardMaterial
-            color={t.alt ? '#222732' : '#1d222c'}
-            roughness={0.92}
-            metalness={0.05}
-          />
-        </mesh>
-      ))}
+      {/* Official FIRST BIOBUZZ Field GLB (High CAD & Balanced modes) */}
+      {useGlbField && (
+        <BiobuzzGlbField isLightTheme={isLightTheme} onTraysReady={handleGlbTraysReady} />
+      )}
 
-      {/* Center Division Tape & Alliance Loading Zone Markings */}
-      <mesh position={[0, 0.002, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[0.045, FIELD_SIZE_M]} />
-        <meshBasicMaterial color="#e2e8f0" opacity={0.35} transparent />
-      </mesh>
-      {/* Red Alliance Wing Line */}
-      <mesh position={[-1.22, 0.002, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[0.04, FIELD_SIZE_M]} />
-        <meshBasicMaterial color="#ef4444" opacity={0.65} transparent />
-      </mesh>
-      {/* Blue Alliance Wing Line */}
-      <mesh position={[1.22, 0.002, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[0.04, FIELD_SIZE_M]} />
-        <meshBasicMaterial color="#3b82f6" opacity={0.65} transparent />
-      </mesh>
+      {/* Lightweight Articulated Procedural BIOBUZZ Field (~15k tris, 1-draw-call foam floor, exact STEP v26-27.2 coordinates) */}
+      {showProceduralField && (
+        <group>
+          <mesh position={[0, -0.001, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow={graphicsQuality === 'high'}>
+            <planeGeometry args={[FIELD_SIZE_M, FIELD_SIZE_M]} />
+            <meshLambertMaterial map={floorTileTexture} />
+          </mesh>
 
-      {/* Red & Blue Floor GARDENS */}
-      {GARDEN_ZONES.map((gz) => {
-        const w = gz.maxX - gz.minX;
-        const d = gz.maxZ - gz.minZ;
-        const cx = (gz.minX + gz.maxX) / 2;
-        const cz = (gz.minZ + gz.maxZ) / 2;
-        const col = gz.alliance === 'red' ? '#dc2626' : '#2563eb';
-        return (
-          <group key={gz.id} position={[cx, 0.003, cz]}>
-            <mesh rotation={[-Math.PI / 2, 0, 0]}>
-              <planeGeometry args={[w, d]} />
-              <meshBasicMaterial color={col} opacity={0.22} transparent />
+          {/* Perimeter Walls */}
+          {[
+            { pos: [0, WALL_HEIGHT_M / 2, FIELD_HALF_M + 0.012], args: [FIELD_SIZE_M + 0.05, WALL_HEIGHT_M, 0.02] },
+            { pos: [0, WALL_HEIGHT_M / 2, -FIELD_HALF_M - 0.012], args: [FIELD_SIZE_M + 0.05, WALL_HEIGHT_M, 0.02] },
+            { pos: [FIELD_HALF_M + 0.012, WALL_HEIGHT_M / 2, 0], args: [0.02, WALL_HEIGHT_M, FIELD_SIZE_M] },
+            { pos: [-FIELD_HALF_M - 0.012, WALL_HEIGHT_M / 2, 0], args: [0.02, WALL_HEIGHT_M, FIELD_SIZE_M] },
+          ].map((w, idx) => (
+            <mesh key={idx} position={w.pos as [number, number, number]}>
+              <boxGeometry args={w.args as [number, number, number]} />
+              <meshLambertMaterial color="#94a3b8" transparent opacity={0.16} depthWrite={false} />
             </mesh>
-            {/* Garden tape border */}
-            <mesh position={[0, 0.002, d / 2]} rotation={[-Math.PI / 2, 0, 0]}>
-              <planeGeometry args={[w, 0.035]} />
-              <meshBasicMaterial color={col} />
+          ))}
+
+          {/* Dual Alliance HIVE A-Frame + Articulated Trays with Dynamic Tilting AprilTags 30-45 */}
+          <group>
+            {[-0.603, 0.603].map((fx, i) => (
+              <group key={i} position={[fx, 0, 0]}>
+                <mesh position={[0, 0.025, 0]}>
+                  <boxGeometry args={[0.045, 0.045, 0.99]} />
+                  <meshLambertMaterial color="#94a3b8" />
+                </mesh>
+                <mesh position={[0, HIVE_SPEC.pivotHeightM / 2, -0.46]}>
+                  <boxGeometry args={[0.036, HIVE_SPEC.pivotHeightM, 0.042]} />
+                  <meshLambertMaterial color="#cbd5e1" />
+                </mesh>
+                <mesh position={[0, HIVE_SPEC.pivotHeightM / 2, 0.46]}>
+                  <boxGeometry args={[0.036, HIVE_SPEC.pivotHeightM, 0.042]} />
+                  <meshLambertMaterial color="#cbd5e1" />
+                </mesh>
+              </group>
+            ))}
+            {/* Central horizontal axle shaft */}
+            <mesh position={[0, HIVE_SPEC.pivotHeightM, 0]} rotation={[0, 0, Math.PI / 2]}>
+              <cylinderGeometry args={[0.014, 0.014, 1.24, 10]} />
+              <meshLambertMaterial color="#94a3b8" />
             </mesh>
-            <mesh position={[gz.alliance === 'red' ? w / 2 : -w / 2, 0.002, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-              <planeGeometry args={[0.035, d]} />
-              <meshBasicMaterial color={col} />
-            </mesh>
+
+            {/* Red Alliance Pivoting HIVE Tray (Tags 30-33 Rear, 34-37 Audience) */}
+            <group
+              ref={fallbackRedTrayRef}
+              position={[-HIVE_SPEC.pivotXOffsetM, HIVE_SPEC.pivotHeightM, 0]}
+              rotation={[-HIVE_SPEC.restTiltRad, 0, 0]}
+            >
+              <mesh>
+                <boxGeometry args={[HIVE_SPEC.cellWidthM, 0.055, HIVE_SPEC.barLengthM]} />
+                <meshLambertMaterial color="#dc2626" />
+              </mesh>
+              {[-HIVE_SPEC.armLengthM, HIVE_SPEC.armLengthM].map((cz, ci) => (
+                <mesh key={ci} position={[0, HIVE_SPEC.cellHeightM * 0.5, cz]}>
+                  <boxGeometry args={[HIVE_SPEC.cellWidthM * 0.96, HIVE_SPEC.cellHeightM, HIVE_SPEC.cellDepthM]} />
+                  <meshLambertMaterial color="#fca5a5" transparent opacity={0.28} depthWrite={false} />
+                </mesh>
+              ))}
+              {HIVE_TAG_X_OFFSETS_IN.map((xOffIn, i) => (
+                <React.Fragment key={i}>
+                  {proceduralTagTextures[30 + i] && (
+                    <mesh
+                      position={[xOffIn * INCH_TO_M, localTagYOffsetM, -localTagZOffsetM]}
+                      rotation={[Math.PI / 2, 0, 0]}
+                    >
+                      <planeGeometry args={[tagSizeM, tagSizeM]} />
+                      <meshBasicMaterial map={proceduralTagTextures[30 + i]} side={THREE.DoubleSide} />
+                    </mesh>
+                  )}
+                  {proceduralTagTextures[34 + i] && (
+                    <mesh
+                      position={[xOffIn * INCH_TO_M, localTagYOffsetM, localTagZOffsetM]}
+                      rotation={[Math.PI / 2, 0, 0]}
+                    >
+                      <planeGeometry args={[tagSizeM, tagSizeM]} />
+                      <meshBasicMaterial map={proceduralTagTextures[34 + i]} side={THREE.DoubleSide} />
+                    </mesh>
+                  )}
+                </React.Fragment>
+              ))}
+            </group>
+
+            {/* Blue Alliance Pivoting HIVE Tray (Tags 42-45 Rear, 38-41 Audience) */}
+            <group
+              ref={fallbackBlueTrayRef}
+              position={[HIVE_SPEC.pivotXOffsetM, HIVE_SPEC.pivotHeightM, 0]}
+              rotation={[HIVE_SPEC.restTiltRad, 0, 0]}
+            >
+              <mesh>
+                <boxGeometry args={[HIVE_SPEC.cellWidthM, 0.055, HIVE_SPEC.barLengthM]} />
+                <meshLambertMaterial color="#0284c7" />
+              </mesh>
+              {[-HIVE_SPEC.armLengthM, HIVE_SPEC.armLengthM].map((cz, ci) => (
+                <mesh key={ci} position={[0, HIVE_SPEC.cellHeightM * 0.5, cz]}>
+                  <boxGeometry args={[HIVE_SPEC.cellWidthM * 0.96, HIVE_SPEC.cellHeightM, HIVE_SPEC.cellDepthM]} />
+                  <meshLambertMaterial color="#93c5fd" transparent opacity={0.28} depthWrite={false} />
+                </mesh>
+              ))}
+              {HIVE_TAG_X_OFFSETS_IN.map((xOffIn, i) => (
+                <React.Fragment key={i}>
+                  {proceduralTagTextures[42 + i] && (
+                    <mesh
+                      position={[xOffIn * INCH_TO_M, localTagYOffsetM, -localTagZOffsetM]}
+                      rotation={[Math.PI / 2, 0, 0]}
+                    >
+                      <planeGeometry args={[tagSizeM, tagSizeM]} />
+                      <meshBasicMaterial map={proceduralTagTextures[42 + i]} side={THREE.DoubleSide} />
+                    </mesh>
+                  )}
+                  {proceduralTagTextures[38 + i] && (
+                    <mesh
+                      position={[xOffIn * INCH_TO_M, localTagYOffsetM, localTagZOffsetM]}
+                      rotation={[Math.PI / 2, 0, 0]}
+                    >
+                      <planeGeometry args={[tagSizeM, tagSizeM]} />
+                      <meshBasicMaterial map={proceduralTagTextures[38 + i]} side={THREE.DoubleSide} />
+                    </mesh>
+                  )}
+                </React.Fragment>
+              ))}
+            </group>
           </group>
-        );
-      })}
 
-      {/* 12" Regulation Perimeter Polycarbonate Walls + Aluminum Top Rails */}
-      {[
-        { pos: [0, WALL_HEIGHT_M / 2, FIELD_HALF_M + 0.012], args: [FIELD_SIZE_M + 0.05, WALL_HEIGHT_M, 0.02] },
-        { pos: [0, WALL_HEIGHT_M / 2, -FIELD_HALF_M - 0.012], args: [FIELD_SIZE_M + 0.05, WALL_HEIGHT_M, 0.02] },
-        { pos: [FIELD_HALF_M + 0.012, WALL_HEIGHT_M / 2, 0], args: [0.02, WALL_HEIGHT_M, FIELD_SIZE_M] },
-        { pos: [-FIELD_HALF_M - 0.012, WALL_HEIGHT_M / 2, 0], args: [0.02, WALL_HEIGHT_M, FIELD_SIZE_M] },
-      ].map((w, idx) => (
-        <group key={idx} position={w.pos as [number, number, number]}>
-          <mesh>
-            <boxGeometry args={w.args as [number, number, number]} />
-            <meshStandardMaterial color="#94a3b8" transparent opacity={0.22} roughness={0.18} metalness={0.1} />
-          </mesh>
-          <mesh position={[0, WALL_HEIGHT_M / 2, 0]}>
-            <boxGeometry args={[w.args[0] + 0.004, 0.024, w.args[2] + 0.008]} />
-            <meshStandardMaterial color="#475569" metalness={0.85} roughness={0.3} />
-          </mesh>
+          {/* 4 Official BIOBUZZ Flowers */}
+          {FLOWER_TARGETS.map((fl) => (
+            <group key={fl.id} position={[fl.x, 0, fl.z]}>
+              <mesh position={[0, fl.y / 2, 0]}>
+                <cylinderGeometry args={[0.042, 0.048, fl.y, 12]} />
+                <meshLambertMaterial color="#5fa73d" />
+              </mesh>
+              <mesh position={[0, fl.y, 0]} rotation={[Math.PI / 2, 0, 0]}>
+                <torusGeometry args={[0.06, 0.012, 8, 16]} />
+                <meshLambertMaterial color="#ffba52" />
+              </mesh>
+            </group>
+          ))}
+
+          {/* Garden Tape Zones */}
+          {GARDEN_ZONES.map((gz) => (
+            <mesh
+              key={gz.id}
+              position={[(gz.minX + gz.maxX) / 2, 0.003, (gz.minZ + gz.maxZ) / 2]}
+              rotation={[-Math.PI / 2, 0, 0]}
+            >
+              <planeGeometry args={[gz.maxX - gz.minX, gz.maxZ - gz.minZ]} />
+              <meshBasicMaterial color={gz.alliance === 'red' ? '#dc2626' : '#2563eb'} transparent opacity={0.28} />
+            </mesh>
+          ))}
         </group>
-      ))}
+      )}
 
-      {/* Official Field AprilTags (IDs 11-16) */}
-      {BIOBUZZ_APRILTAGS.map((tag) => (
-        <mesh
-          key={tag.id}
-          position={[tag.x, tag.y, tag.z]}
-          rotation={[0, tag.yawRad, 0]}
-        >
-          <planeGeometry args={[tag.sizeM, tag.sizeM]} />
-          <meshBasicMaterial map={tagTextures[tag.id]} />
-        </mesh>
-      ))}
-
-      {/* Center BIOBUZZ HIVE Tipping Structure (20 pt dynamic seesaw) */}
-      <group position={[0, 0, 0]}>
-        {/* Center pivot truss */}
-        <mesh position={[0, HIVE_SPEC.pivotHeightM / 2, 0]} castShadow receiveShadow>
-          <boxGeometry args={[0.12, HIVE_SPEC.pivotHeightM, 0.28]} />
-          <meshStandardMaterial color="#334155" metalness={0.78} roughness={0.32} />
-        </mesh>
-        {/* Dynamic Tipping Beam */}
-        <group ref={hiveBeamRef} position={[0, HIVE_SPEC.center.y, 0]}>
-          <mesh castShadow receiveShadow>
-            <boxGeometry args={[HIVE_SPEC.beamWidthM, HIVE_SPEC.beamHeightM, HIVE_SPEC.beamDepthM]} />
-            <meshStandardMaterial color="#b45309" metalness={0.45} roughness={0.45} />
-          </mesh>
-          {/* Red half & Blue half surface inlays */}
-          <mesh position={[-HIVE_SPEC.beamWidthM * 0.24, HIVE_SPEC.beamHeightM / 2 + 0.002, 0]}>
-            <boxGeometry args={[HIVE_SPEC.beamWidthM * 0.44, 0.004, HIVE_SPEC.beamDepthM * 0.84]} />
-            <meshStandardMaterial color="#991b1b" roughness={0.6} />
-          </mesh>
-          <mesh position={[HIVE_SPEC.beamWidthM * 0.24, HIVE_SPEC.beamHeightM / 2 + 0.002, 0]}>
-            <boxGeometry args={[HIVE_SPEC.beamWidthM * 0.44, 0.004, HIVE_SPEC.beamDepthM * 0.84]} />
-            <meshStandardMaterial color="#1e40af" roughness={0.6} />
-          </mesh>
-          {/* Side retaining lip rails */}
-          <mesh position={[0, HIVE_SPEC.beamHeightM / 2 + 0.016, HIVE_SPEC.beamDepthM / 2 - 0.012]}>
-            <boxGeometry args={[HIVE_SPEC.beamWidthM, 0.032, 0.02]} />
-            <meshStandardMaterial color="#f59e0b" metalness={0.7} roughness={0.3} />
-          </mesh>
-          <mesh position={[0, HIVE_SPEC.beamHeightM / 2 + 0.016, -HIVE_SPEC.beamDepthM / 2 + 0.012]}>
-            <boxGeometry args={[HIVE_SPEC.beamWidthM, 0.032, 0.02]} />
-            <meshStandardMaterial color="#f59e0b" metalness={0.7} roughness={0.3} />
-          </mesh>
-          {/* Status Indicator LED Strip */}
-          <mesh position={[0, -HIVE_SPEC.beamHeightM / 2 - 0.006, HIVE_SPEC.beamDepthM / 2]}>
-            <boxGeometry args={[HIVE_SPEC.beamWidthM * 0.65, 0.014, 0.014]} />
-            <meshStandardMaterial ref={hiveLedMatRef} color="#f59e0b" emissive="#92400e" emissiveIntensity={1.5} />
-          </mesh>
-        </group>
-      </group>
-
-      {/* Elevated BIOBUZZ FLOWERS (Red & Blue Scoring Hoops) */}
-      {FLOWER_TARGETS.map((fl) => {
-        const col = fl.alliance === 'red' ? '#ef4444' : '#3b82f6';
-        return (
-          <group key={fl.id} position={[fl.x, 0, fl.z]}>
-            {/* Stem support */}
-            <mesh position={[0, fl.y / 2, 0]} castShadow>
-              <cylinderGeometry args={[0.036, 0.044, fl.y, 16]} />
-              <meshStandardMaterial color="#475569" metalness={0.82} roughness={0.28} />
-            </mesh>
-            {/* Scoring basket cup */}
-            <mesh position={[0, fl.y - 0.04, 0]} castShadow receiveShadow>
-              <cylinderGeometry args={[fl.rimRadiusM, fl.rimRadiusM * 0.78, 0.11, 20, 1, true]} />
-              <meshStandardMaterial color={col} side={THREE.DoubleSide} metalness={0.35} roughness={0.4} transparent opacity={0.78} />
-            </mesh>
-            {/* Bottom cup floor */}
-            <mesh position={[0, fl.y - 0.09, 0]}>
-              <cylinderGeometry args={[fl.rimRadiusM * 0.78, fl.rimRadiusM * 0.78, 0.016, 18]} />
-              <meshStandardMaterial color="#1e293b" metalness={0.5} roughness={0.5} />
-            </mesh>
-            {/* Bright top rim torus */}
-            <mesh position={[0, fl.y + 0.012, 0]} rotation={[Math.PI / 2, 0, 0]}>
-              <torusGeometry args={[fl.rimRadiusM, 0.014, 10, 28]} />
-              <meshStandardMaterial color="#facc15" emissive="#ca8a04" emissiveIntensity={0.6} metalness={0.6} roughness={0.25} />
-            </mesh>
-          </group>
-        );
-      })}
-
-      {/* InstancedMesh #1: 40 POLLEN (71mm / 2.8in light yellow balls) */}
-      <instancedMesh ref={pollenInstRef} args={[undefined, undefined, 40]} castShadow receiveShadow>
-        <sphereGeometry args={[POLLEN_RADIUS_M, 14, 14]} />
-        <meshStandardMaterial color="#facc15" roughness={0.52} metalness={0.05} />
+      {/* InstancedMesh #1: 40 POLLEN (71.1mm / 24.9g AndyMark am-5851) — frustumCulled={false} prevents origin-cull bug */}
+      <instancedMesh
+        ref={pollenInstRef}
+        args={[pollenGeo, undefined, 40]}
+        frustumCulled={false}
+        dispose={null}
+      >
+        <meshLambertMaterial color="#facc15" />
       </instancedMesh>
 
-      {/* InstancedMesh #2: 8 RED NECTAR (91mm / 3.6in heavier alliance balls) */}
-      <instancedMesh ref={nectarRedInstRef} args={[undefined, undefined, 8]} castShadow receiveShadow>
-        <sphereGeometry args={[NECTAR_RADIUS_M, 16, 16]} />
-        <meshStandardMaterial color="#ef4444" roughness={0.38} metalness={0.12} />
+      {/* InstancedMesh #2: 8 RED NECTAR (91.4mm / 41.3g AndyMark am-5852) */}
+      <instancedMesh
+        ref={nectarRedInstRef}
+        args={[nectarGeo, undefined, 8]}
+        frustumCulled={false}
+        dispose={null}
+      >
+        <meshLambertMaterial color="#ef4444" />
       </instancedMesh>
 
-      {/* InstancedMesh #3: 8 BLUE NECTAR (91mm / 3.6in heavier alliance balls) */}
-      <instancedMesh ref={nectarBlueInstRef} args={[undefined, undefined, 8]} castShadow receiveShadow>
-        <sphereGeometry args={[NECTAR_RADIUS_M, 16, 16]} />
-        <meshStandardMaterial color="#3b82f6" roughness={0.38} metalness={0.12} />
+      {/* InstancedMesh #3: 8 BLUE NECTAR (91.4mm / 41.3g AndyMark am-5852) */}
+      <instancedMesh
+        ref={nectarBlueInstRef}
+        args={[nectarGeo, undefined, 8]}
+        frustumCulled={false}
+        dispose={null}
+      >
+        <meshLambertMaterial color="#0284c7" />
       </instancedMesh>
     </group>
   );

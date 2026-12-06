@@ -1,4 +1,4 @@
-export type WorkspaceMode = 'cad' | 'sim' | 'path' | 'code';
+export type WorkspaceMode = 'cad' | 'studio' | 'sim' | 'path' | 'code';
 
 export type MatchPhase = 'IDLE' | 'AUTO' | 'TRANSITION' | 'TELEOP' | 'ENDED';
 
@@ -17,36 +17,74 @@ export interface GamePieceSnapshot {
   qz: number;
   qw: number;
   heldByRobot: boolean;
-  scoredZone: 'none' | 'flower_red' | 'flower_blue' | 'garden_red' | 'garden_blue' | 'hive';
+  scoredZone:
+    | 'none'
+    | 'flower_f1'
+    | 'flower_f2'
+    | 'flower_f3'
+    | 'flower_f4'
+    | 'garden_red'
+    | 'garden_blue'
+    | 'hive_red'
+    | 'hive_blue';
+}
+
+export interface SingleHiveState {
+  /** Tray tilt angle in radians (-0.5236 = -30deg south-up, +0.5236 = +30deg north-up) */
+  tiltRad: number;
+  angularVel: number;
+  /** Number of complete bi-stable tips registered during match (+20 pts each) */
+  tipCount: number;
+  /** Current upward-facing cell */
+  upCell: 'north' | 'south';
+  /** Game pieces currently seated in upward-facing cell */
+  ballsInUpCell: number;
+  /** Weighted mass currently in upward-facing cell (grams) */
+  loadGrams: number;
 }
 
 export interface HiveState {
-  /** Tilt angle in radians (+ tilts toward blue, - tilts toward red) */
+  /** Legacy summary tilt for HUD backward compatibility (red hive tilt) */
   tiltRad: number;
   angularVel: number;
   redBallsOnHive: number;
   blueBallsOnHive: number;
   tippedAlliance: 'none' | 'red' | 'blue';
+  /** Official dual-alliance BIOBUZZ Hives */
+  red: SingleHiveState;
+  blue: SingleHiveState;
 }
 
 export interface AprilTagDef {
   id: number;
   label: string;
+  cluster?: 'red_rear' | 'red_audience' | 'blue_audience' | 'blue_rear' | 'wall';
   x: number;
   y: number;
   z: number;
-  /** Facing yaw in radians (direction tag normal points) */
+  /** Facing yaw in radians (direction tag normal points in XZ plane) */
   yawRad: number;
+  /** Optional downward pitch of tag normal (radians; BIOBUZZ cell tags face downward ~30deg) */
+  pitchRad?: number;
   sizeM: number;
+}
+
+export interface LimelightCalibration {
+  mountHeightM: number;
+  mountForwardM: number;
+  mountPitchDeg: number; // positive = tilted upward
+  hfovDeg: number;       // Official Limelight 3A: 54.5 deg
+  vfovDeg: number;       // Official Limelight 3A: 42.0 deg
 }
 
 export interface LimelightResult {
   valid: boolean;
   tagId: number;
-  tx: number;       // horizontal offset deg (-29.8..29.8)
-  ty: number;       // vertical offset deg (-24.85..24.85)
-  ta: number;       // target area % (0..100)
+  tx: number;            // horizontal offset deg (-27.25..+27.25), + = right of crosshair
+  ty: number;            // vertical offset deg (-21.0..+21.0), + = above crosshair
+  ta: number;            // target area % (0..100)
   distanceM: number;
+  botPoseValid: boolean; // true ONLY when AprilTag is locked
   botPoseXIn: number;
   botPoseYIn: number;
   botPoseHeadingDeg: number;
@@ -71,12 +109,15 @@ export interface ScoreBreakdown {
   redPollenGarden: number;
   redNectar: number;
   redHiveTip: number;
+  redHiveTipsCount: number;
   redTotal: number;
   bluePollenFlower: number;
   bluePollenGarden: number;
   blueNectar: number;
   blueHiveTip: number;
+  blueHiveTipsCount: number;
   blueTotal: number;
+  flowersUnlocked: boolean;
 }
 
 export interface RobotControlInput {

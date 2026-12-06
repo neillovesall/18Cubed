@@ -35,6 +35,7 @@ export type OpenSourceRepoSource =
   | 'step.parts'
   | 'OpenPartsLibrary'
   | 'Printables-FTC'
+  | 'Part-Studio'
   | 'Local-STEP'
   | 'Built-In';
 
@@ -84,7 +85,18 @@ export interface HardwareBindingSpec {
   deviceType: 'motor' | 'servo' | 'crservo' | 'camera' | 'odometry' | 'imu' | 'hub';
   defaultName: string;
   motorSpecId?: string;
-  subsystemRole?: 'drive_fl' | 'drive_fr' | 'drive_bl' | 'drive_br' | 'intake' | 'indexer' | 'turret' | 'flywheel' | 'slides' | 'vision' | 'odometry';
+  subsystemRole?:
+    | 'drive_fl'
+    | 'drive_fr'
+    | 'drive_bl'
+    | 'drive_br'
+    | 'intake'
+    | 'indexer'
+    | 'turret'
+    | 'flywheel'
+    | 'slides'
+    | 'vision'
+    | 'odometry';
 }
 
 export interface PartManifest {
@@ -96,12 +108,14 @@ export interface PartManifest {
   category: string;
   sourceRepo: OpenSourceRepoSource;
   sourceUrl?: string;
+  /** Citation for verified mass & MSRP price (official vendor datasheet / product page) */
+  specCitation?: string;
   gridSystem: GridSystemId;
   /** Physical bounding dimensions in meters (W=X, H=Y, D=Z) */
   dimensionsM: Vec3;
-  /** Real mass in kilograms */
+  /** Verified mass in kilograms from official vendor spec */
   massKg: number;
-  /** Approximate unit cost in USD */
+  /** Verified retail unit price in USD */
   priceUsd: number;
   /** Anodized / PBR material styling */
   colorHex: string;
@@ -126,17 +140,27 @@ export interface PlacedPart {
   position: Vec3;
   /** Euler rotation in radians (XYZ) */
   rotation: Vec3;
-  /** Optional scale override (defaults to 1,1,1) */
+  /** Scale multiplier (defaults to 1,1,1) */
   scale: Vec3;
+  /** Optional user color override (hex) */
+  colorOverrideHex?: string;
+  /** Visibility toggle in CAD viewport */
+  hidden?: boolean;
+  /** Prevent accidental transform edits */
+  locked?: boolean;
   /** If part was mirrored across X or Z */
   mirrored?: boolean;
   /** Optional custom mesh data key in IndexedDB */
   customMeshId?: string;
-  /** Override dimensions for custom imported parts */
+  /** Override dimensions for custom imported or edited parts */
   customDimensionsM?: Vec3;
-  /** Override mass for custom imported parts */
+  /** Override mass for custom imported or edited parts */
   customMassKg?: number;
-  /** Optional detected mounting holes (for imported STEP/STL) */
+  /** Optional custom price override for BOM */
+  customPriceUsd?: number;
+  /** Optional filament metadata for Part Studio 3D-printed parts */
+  printMaterial?: string;
+  /** Optional detected mounting holes (for imported STEP/STL or Part Studio parts) */
   detectedHoles?: MateConnector[];
 }
 
@@ -205,6 +229,8 @@ export interface BomLineItem {
   totalMassKg: number;
   unitPriceUsd: number;
   totalPriceUsd: number;
+  sourceUrl?: string;
+  specCitation?: string;
 }
 
 export interface CrossoverSuggestion {
@@ -221,7 +247,7 @@ export interface CrossoverSuggestion {
 export interface ImportedMeshData {
   id: string;
   fileName: string;
-  format: 'step' | 'stl' | '3mf';
+  format: 'step' | 'stl' | '3mf' | 'glb';
   positions: Float32Array;
   normals: Float32Array;
   indices?: Uint32Array;

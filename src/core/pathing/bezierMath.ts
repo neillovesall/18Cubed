@@ -107,8 +107,8 @@ export function sampleBezierPath(
       // Compute heading according to segment heading interpolation mode
       let headingRad: number;
       if (b.headingMode === 'tangent') {
-        // In Three.js world (+Z forward when yaw=0, +X right), yaw = atan2(dx, dy)
-        headingRad = Math.atan2(dx, dy);
+        // Right-handed Three.js Y-up: +yIn maps to -Z Rear, robot fwd = (sin yaw, cos yaw) => yaw = atan2(dx, -dy)
+        headingRad = Math.atan2(dx, -dy);
       } else if (b.headingMode === 'constant') {
         headingRad = b.headingDeg * DEG_TO_RAD;
       } else {

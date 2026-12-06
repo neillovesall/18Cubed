@@ -1,14 +1,31 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Editor, { loader } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor';
-import { Play, Square, Upload, Terminal, Activity, AlertCircle, PackageCheck } from 'lucide-react';
+import {
+  Play,
+  Stop,
+  UploadSimple,
+  TerminalWindow,
+  Pulse,
+  WarningCircle,
+  CheckCircle,
+  Package,
+  Sliders,
+  Wrench,
+} from '@phosphor-icons/react';
+import { toast } from 'sonner';
 import { useSimStore } from '../../store/useSimStore';
+import { useCadStore } from '../../store/useCadStore';
+import { useUiStore } from '../../store/useUiStore';
 import { useJavaEmulator } from '../../core/java/useJavaEmulator';
 import { registerFtcMonacoCompletions } from '../../core/java/monacoFtc';
+import { analyzeFtcJavaSource } from '../../core/java/javaCompilerCheck';
 import { defaultJvmAdapter } from '../../core/java/wasmJvmAdapter';
+import { buildAutoHardwareMap } from '../../core/physics/hardwareSim';
 import { TelemetryCharts } from './TelemetryCharts';
+import { PidTunerPanel } from './PidTunerPanel';
+import { StudioTooltip } from '../ui/UiPrimitives';
 
-// Bundle Monaco locally so it works reliably under COOP/COEP SharedArrayBuffer headers
 loader.config({ monaco });
 
 export const JavaIdePanel: React.FC = () => {
@@ -18,18 +35,91 @@ export const JavaIdePanel: React.FC = () => {
   const updateActiveOpModeCode = useSimStore((s) => s.updateActiveOpModeCode);
   const emulatorState = useSimStore((s) => s.emulatorState);
   const emulatorError = useSimStore((s) => s.emulatorError);
+  const compileReport = useSimStore((s) => s.compileReport);
+  const setCompileReport = useSimStore((s) => s.setCompileReport);
   const telemetryLines = useSimStore((s) => s.telemetryLines);
   const sharedBufferSupported = useSimStore((s) => s.sharedBufferSupported);
   const loadedJars = useSimStore((s) => s.loadedJars);
   const addLoadedJar = useSimStore((s) => s.addLoadedJar);
+  const hubMode = useSimStore((s) => s.hubMode);
+
+  const parts = useCadStore((s) => s.parts);
+  const theme = useUiStore((s) => s.theme);
 
   const { startOpMode, stopOpMode } = useJavaEmulator();
-  const [bottomTab, setBottomTab] = useState<'graphs' | 'telemetry' | 'jvm'>('graphs');
+  const [bottomTab, setBottomTab] = useState<'pid' | 'graphs' | 'problems' | 'telemetry' | 'jvm'>('pid');
   const [jarMsg, setJarMsg] = useState<string | null>(null);
   const jarInputRef = useRef<HTMLInputElement>(null);
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
 
   const activeFile = opModes.find((f) => f.id === activeOpModeId) ?? opModes[0];
   const isRunning = emulatorState === 'RUNNING' || emulatorState === 'INIT';
+
+  const hwEntries = useMemo(() => buildAutoHardwareMap(parts, hubMode).entries, [parts, hubMode]);
+
+  // Live Java 17/21 syntax + FTC semantic + live HardwareMap compilation check (debounced 220ms)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const report = analyzeFtcJavaSource(activeFile.code, hwEntries);
+      setCompileReport(report);
+
+      const editor = editorRef.current;
+      const model = editor?.getModel();
+      if (model) {
+        const markers: monaco.editor.IMarkerData[] = report.diagnostics.map((d) => ({
+          severity:
+            d.severity === 'error'
+              ? monaco.MarkerSeverity.Error
+              : d.severity === 'warning'
+                ? monaco.MarkerSeverity.Warning
+                : monaco.MarkerSeverity.Info,
+          message: `[${d.source}] ${d.message}`,
+          startLineNumber: d.line,
+          startColumn: d.column,
+          endLineNumber: d.endLine ?? d.line,
+          endColumn: d.endColumn ?? d.column + 12,
+        }));
+        monaco.editor.setModelMarkers(model, '18cubed-java', markers);
+      }
+    }, 220);
+
+    return () => window.clearTimeout(timer);
+  }, [activeFile.code, hwEntries, setCompileReport]);
+
+  const errorCount = compileReport?.diagnostics.filter((d) => d.severity === 'error').length ?? 0;
+  const warnCount = compileReport?.diagnostics.filter((d) => d.severity === 'warning').length ?? 0;
+
+  const handleVerifyCompile = () => {
+    const report = analyzeFtcJavaSource(activeFile.code, hwEntries);
+    setCompileReport(report);
+    if (report.valid) {
+      toast.success(
+        `Compile check passed (${report.className ?? activeFile.name}) in ${report.parseTimeMs}ms`
+      );
+    } else {
+      setBottomTab('problems');
+      toast.error(`Found ${report.diagnostics.filter((d) => d.severity === 'error').length} Java compile error(s)`);
+    }
+  };
+
+  const handleRunOpMode = () => {
+    const report = analyzeFtcJavaSource(activeFile.code, hwEntries);
+    setCompileReport(report);
+    if (!report.valid) {
+      setBottomTab('problems');
+      toast.error('Fix Java compile errors before running OpMode');
+      return;
+    }
+    startOpMode(activeFile.code);
+  };
+
+  const handleJumpToDiagnostic = (line: number, column: number) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    ed.revealLineInCenter(line);
+    ed.setPosition({ lineNumber: line, column });
+    ed.focus();
+  };
 
   const handleJarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -42,9 +132,9 @@ export const JavaIdePanel: React.FC = () => {
   };
 
   return (
-    <section className="w-[52%] min-w-[440px] max-w-[780px] shrink-0 bg-[#0f131a] border-r border-[#242c3b] flex flex-col h-full overflow-hidden">
+    <section className="w-[52%] min-w-[440px] max-w-[780px] shrink-0 bg-[var(--surface)] border-r border-[var(--border-subtle)] flex flex-col h-full overflow-hidden">
       {/* Top IDE Toolbar */}
-      <div className="px-2.5 py-2 bg-[#0c0f15] border-b border-[#242c3b] flex items-center justify-between gap-2">
+      <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-1 overflow-x-auto">
           {opModes.map((file) => {
             const active = file.id === activeOpModeId;
@@ -52,10 +142,10 @@ export const JavaIdePanel: React.FC = () => {
               <button
                 key={file.id}
                 onClick={() => selectOpMode(file.id)}
-                className={`px-2.5 py-1 rounded text-[11px] font-mono whitespace-nowrap cursor-pointer border ${
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono whitespace-nowrap cursor-pointer border transition-colors ${
                   active
-                    ? 'bg-[#1a2230] text-amber-300 border-amber-500/50 font-semibold'
-                    : 'bg-[#11151e] text-slate-400 border-[#222a38] hover:text-slate-200'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)] font-semibold'
+                    : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 {file.name}
@@ -65,30 +155,38 @@ export const JavaIdePanel: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <StudioTooltip content="Run full Java 17/21 CST parser & FTC hardwareMap validation">
+            <button onClick={handleVerifyCompile} className="studio-btn !py-1 !px-2.5 text-xs">
+              {errorCount === 0 ? (
+                <CheckCircle size={14} weight="fill" className="text-emerald-500" />
+              ) : (
+                <WarningCircle size={14} weight="fill" className="text-red-500" />
+              )}
+              <span>Check</span>
+            </button>
+          </StudioTooltip>
+
           {!isRunning ? (
-            <button
-              onClick={() => startOpMode(activeFile.code)}
-              className="cad-btn cad-btn-primary !py-1 !px-3 text-xs"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Run OpMode</span>
+            <button onClick={handleRunOpMode} className="studio-btn studio-btn-primary !py-1 !px-3 text-xs">
+              <Play size={13} weight="fill" />
+              <span>Run</span>
             </button>
           ) : (
             <button
               onClick={stopOpMode}
-              className="cad-btn !py-1 !px-3 text-xs !bg-red-600/90 !border-red-500 !text-white font-semibold"
+              className="studio-btn !py-1 !px-3 text-xs !bg-red-600 !border-red-500 !text-white font-semibold"
             >
-              <Square className="w-3.5 h-3.5 fill-current" />
+              <Stop size={13} weight="fill" />
               <span>Stop</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Compile/Runtime Error Banner */}
+      {/* Runtime Error Banner */}
       {emulatorError && (
-        <div className="px-3 py-1.5 bg-[#2a1216] border-b border-red-500/50 text-xs font-mono text-red-300 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+        <div className="px-3 py-1.5 bg-[var(--danger-soft)] border-b border-red-500/35 text-xs font-mono text-red-500 flex items-center gap-2">
+          <WarningCircle size={15} weight="fill" className="shrink-0" />
           <span className="truncate">{emulatorError}</span>
         </div>
       )}
@@ -98,77 +196,114 @@ export const JavaIdePanel: React.FC = () => {
         <Editor
           height="100%"
           defaultLanguage="java"
-          theme="vs-dark"
+          theme={theme === 'light' ? 'vs' : 'vs-dark'}
           value={activeFile.code}
           onChange={(val) => updateActiveOpModeCode(val ?? '')}
-          onMount={(_editor, m) => registerFtcMonacoCompletions(m)}
+          onMount={(editor, m) => {
+            editorRef.current = editor;
+            registerFtcMonacoCompletions(m);
+          }}
           options={{
-            fontSize: 12,
-            fontFamily: "'JetBrains Mono', 'Cascadia Code', monospace",
+            fontSize: 12.5,
+            fontFamily: "'JetBrains Mono', monospace",
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
             automaticLayout: true,
             tabSize: 4,
             lineNumbersMinChars: 3,
-            padding: { top: 8 },
+            padding: { top: 10 },
           }}
         />
       </div>
 
-      {/* Bottom FTC Dashboard Graphs / Driver Station Telemetry / WASM JVM */}
-      <div className="h-[220px] shrink-0 border-t border-[#242c3b] bg-[#0b0e14] flex flex-col">
-        <div className="px-2.5 py-1 bg-[#0e1118] border-b border-[#222a38] flex items-center justify-between text-[11px] font-mono">
-          <div className="flex items-center gap-1">
-            <button
-              onClick={() => setBottomTab('graphs')}
-              className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
-                bottomTab === 'graphs'
-                  ? 'bg-[#1c2433] text-amber-400 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Activity className="w-3 h-3" /> FTC Dashboard Graphs
-            </button>
-            <button
-              onClick={() => setBottomTab('telemetry')}
-              className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
-                bottomTab === 'telemetry'
-                  ? 'bg-[#1c2433] text-amber-400 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Terminal className="w-3 h-3" /> Telemetry ({telemetryLines.length})
-            </button>
-            <button
-              onClick={() => setBottomTab('jvm')}
-              className={`px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
-                bottomTab === 'jvm'
-                  ? 'bg-[#1c2433] text-sky-400 font-semibold'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <PackageCheck className="w-3 h-3" /> WASM JVM / .JAR
-            </button>
+      {/* Bottom Dock: PID Tuner / Live Graphs / Compiler Problems / Telemetry / JVM */}
+      <div className="h-[290px] shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-col">
+        <div className="px-2.5 py-1.5 bg-[var(--surface)] border-b border-[var(--border-subtle)] flex items-center justify-between text-[11px]">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {(
+              [
+                ['pid', 'PID Tuner', <Sliders size={13} key="pid" />],
+                ['graphs', 'Live Graphs', <Pulse size={13} key="g" />],
+                [
+                  'problems',
+                  `Problems (${errorCount + warnCount})`,
+                  <Wrench size={13} key="p" className={errorCount > 0 ? 'text-red-500' : ''} />,
+                ],
+                ['telemetry', `Telemetry (${telemetryLines.length})`, <TerminalWindow size={13} key="t" />],
+                ['jvm', 'JVM / .JAR', <Package size={13} key="j" />],
+              ] as const
+            ).map(([id, label, icon]) => (
+              <button
+                key={id}
+                onClick={() => setBottomTab(id)}
+                className={`px-2 py-1 rounded-md flex items-center gap-1 font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  bottomTab === id
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {icon}
+                <span>{label}</span>
+              </button>
+            ))}
           </div>
-          <span className="text-[10px] text-slate-500">
-            BRIDGE: {sharedBufferSupported ? 'SharedArrayBuffer' : 'Worker postMessage'}
+          <span className="text-[10px] font-mono text-[var(--text-muted)] hidden xl:inline shrink-0 ml-2">
+            {sharedBufferSupported ? 'SAB Worker' : 'Msg Worker'}
           </span>
         </div>
 
         <div className="flex-1 min-h-0 overflow-hidden">
+          {bottomTab === 'pid' && <PidTunerPanel />}
           {bottomTab === 'graphs' && <TelemetryCharts />}
 
+          {bottomTab === 'problems' && (
+            <div className="h-full overflow-y-auto p-3 space-y-1.5 font-mono text-xs">
+              {!compileReport || compileReport.diagnostics.length === 0 ? (
+                <div className="flex items-center gap-2 text-emerald-500 p-2">
+                  <CheckCircle size={16} weight="fill" />
+                  <span>
+                    Zero Java syntax or FTC HardwareMap issues detected (verified via java-parser in{' '}
+                    {compileReport?.parseTimeMs ?? 0}ms).
+                  </span>
+                </div>
+              ) : (
+                compileReport.diagnostics.map((d, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => handleJumpToDiagnostic(d.line, d.column)}
+                    className="w-full text-left p-2 rounded-lg studio-card hover:border-[var(--border-strong)] flex items-start gap-2 cursor-pointer"
+                  >
+                    <WarningCircle
+                      size={15}
+                      weight="fill"
+                      className={d.severity === 'error' ? 'text-red-500 shrink-0 mt-0.5' : 'text-amber-500 shrink-0 mt-0.5'}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[var(--text-primary)] leading-snug">{d.message}</div>
+                      <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
+                        Ln {d.line}, Col {d.column} · {d.source}
+                      </div>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+
           {bottomTab === 'telemetry' && (
-            <div className="h-full overflow-y-auto p-2.5 font-mono text-xs space-y-1">
+            <div className="h-full overflow-y-auto p-3 font-mono text-xs space-y-1">
               {telemetryLines.length === 0 ? (
-                <div className="text-slate-500">
-                  Press Run OpMode to stream live Driver Station telemetry from your Java Worker.
+                <div className="text-[var(--text-muted)]">
+                  Click Run to stream live FTC Driver Station telemetry from the Java Worker.
                 </div>
               ) : (
                 telemetryLines.map((line, i) => (
-                  <div key={i} className="flex items-center justify-between border-b border-[#181f2c] pb-0.5">
-                    <span className="text-slate-400">{line.key}</span>
-                    <span className="text-emerald-400 font-semibold">{line.value}</span>
+                  <div
+                    key={i}
+                    className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-1"
+                  >
+                    <span className="text-[var(--text-secondary)]">{line.key}</span>
+                    <span className="text-emerald-500 font-semibold">{line.value}</span>
                   </div>
                 ))
               )}
@@ -176,14 +311,14 @@ export const JavaIdePanel: React.FC = () => {
           )}
 
           {bottomTab === 'jvm' && (
-            <div className="h-full overflow-y-auto p-2.5 font-mono text-[11px] space-y-2">
-              <div className="flex items-center justify-between">
+            <div className="h-full overflow-y-auto p-3 font-mono text-[11px] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-slate-200 font-semibold">
-                    Runtime: Fast-FTC-Shim + Pluggable CheerpJ / TeaVM WASM Adapter
+                  <div className="text-[var(--text-primary)] font-semibold">
+                    Compiler: java-parser (Chevrotain Java 17/21 CST) + Sandboxed Worker
                   </div>
-                  <div className="text-[10px] text-slate-500">
-                    Upload FTC SDK, FTCLib, or Pedro Pathing .jar libraries to index bytecode classes.
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    Mount compiled FTC SDK, FTCLib, or Pedro Pathing .jar archives to index class symbols (CheerpJ WASM adapter ready).
                   </div>
                 </div>
                 <input
@@ -195,18 +330,15 @@ export const JavaIdePanel: React.FC = () => {
                 />
                 <button
                   onClick={() => jarInputRef.current?.click()}
-                  className="cad-btn !py-1 !px-2 text-[11px] shrink-0"
+                  className="studio-btn !py-1 !px-2.5 text-[11px] shrink-0"
                 >
-                  <Upload className="w-3.5 h-3.5 text-sky-400" /> Mount .JAR
+                  <UploadSimple size={13} /> Mount .JAR
                 </button>
               </div>
-              {jarMsg && <div className="text-[10px] text-amber-400">{jarMsg}</div>}
+              {jarMsg && <div className="text-[10px] text-[var(--accent)]">{jarMsg}</div>}
               <div className="space-y-1">
                 {loadedJars.map((jar, idx) => (
-                  <div
-                    key={idx}
-                    className="px-2 py-1 rounded bg-[#111621] border border-[#222c3e] text-slate-300 text-[10px]"
-                  >
+                  <div key={idx} className="studio-card px-2.5 py-1.5 text-[var(--text-secondary)] text-[10px]">
                     {jar}
                   </div>
                 ))}

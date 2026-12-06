@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { transpileFtcJava } from './javaTranspiler';
+import { transpileFtcJavaCore } from './javaTranspileCore';
 import { SAB_IDX } from './sharedBuffer';
 import type { EmulatorCommandPacket, EmulatorSensorSnapshot } from '../../types/java';
 
@@ -232,8 +232,9 @@ function createRuntime() {
       setVelocityPIDFCoefficients(p: number, i: number, d: number, f: number) {
         state.pidf = { p, i, d, f };
       },
-      getCurrent() {
-        return latestSensors.motorCurrentA[name] ?? 0;
+      getCurrent(unit?: string) {
+        const amps = latestSensors.motorCurrentA[name] ?? 0;
+        return unit === 'MILLIAMPS' ? amps * 1000 : amps;
       },
       isBusy() {
         updateRunToPositionMotors();
@@ -274,12 +275,17 @@ function createRuntime() {
         };
       }
       if (t.includes('IMU')) {
+        // Default zero-yaw matches starting Rear-facing orientation (Math.PI) just like real FTC BHI260AP IMU
+        let imuZeroYaw = Math.PI;
         return {
           getRobotYawPitchRollAngles() {
             syncFromSharedBuffer();
+            let relRad = latestSensors.robotHeadingRad - imuZeroYaw;
+            while (relRad > Math.PI) relRad -= Math.PI * 2;
+            while (relRad < -Math.PI) relRad += Math.PI * 2;
             return {
-              getYaw() {
-                return latestSensors.robotHeadingRad;
+              getYaw(unit?: string) {
+                return unit === 'DEGREES' ? (relRad * 180) / Math.PI : relRad;
               },
               getPitch() {
                 return 0;
@@ -289,7 +295,24 @@ function createRuntime() {
               },
             };
           },
-          resetYaw() {},
+          resetYaw() {
+            syncFromSharedBuffer();
+            imuZeroYaw = latestSensors.robotHeadingRad;
+          },
+        };
+      }
+      if (t.includes('SparkFunOTOS') || t.includes('OTOS')) {
+        return {
+          getPosition() {
+            syncFromSharedBuffer();
+            return {
+              x: latestSensors.pinpoint.xIn,
+              y: latestSensors.pinpoint.yIn,
+              h: latestSensors.pinpoint.headingRad,
+            };
+          },
+          resetTracking() {},
+          calibrateImu() {},
         };
       }
       if (t.includes('Limelight')) {
@@ -484,6 +507,10 @@ function createRuntime() {
     }
   }
 
+  class PIDFCoefficients {
+    constructor(public p = 0, public i = 0, public d = 0, public f = 0) {}
+  }
+
   // Pedro Pathing Follower controlling real Mecanum/Swerve drive motors!
   class Follower {
     private activeCurve: BezierCurve | null = null;
@@ -546,18 +573,16 @@ function createRuntime() {
         }
       }
 
-      // World vector -> robot local drive vector + heading tangent tracking
-      const cosH = Math.cos(-curHdg);
-      const sinH = Math.sin(-curHdg);
-      // Three.js +Z = +Y field inches forward, +X = +X field inches right
-      const fieldFwd = dy;
-      const fieldStrafe = dx;
-      const localFwd = Math.max(-0.85, Math.min(0.85, (fieldFwd * cosH - fieldStrafe * sinH) * 0.045));
-      const localStrafe = Math.max(-0.85, Math.min(0.85, (fieldFwd * sinH + fieldStrafe * cosH) * 0.045));
+      // World target vector: (worldDx, worldDz) = (dx, -dy) in right-handed Three.js Y-up space.
+      // Project onto robot forward=(sin(h), cos(h)) and robot right=(-cos(h), sin(h)):
+      const cosH = Math.cos(curHdg);
+      const sinH = Math.sin(curHdg);
+      const localFwd = Math.max(-0.85, Math.min(0.85, (dx * sinH - dy * cosH) * 0.045));
+      const localStrafe = Math.max(-0.85, Math.min(0.85, (-dx * cosH - dy * sinH) * 0.045));
 
       let turn = 0;
       if (dist > 6.0) {
-        const desiredHdg = Math.atan2(dx, dy);
+        const desiredHdg = Math.atan2(dx, -dy);
         let hdgErr = desiredHdg - curHdg;
         while (hdgErr > Math.PI) hdgErr -= Math.PI * 2;
         while (hdgErr < -Math.PI) hdgErr += Math.PI * 2;
@@ -585,6 +610,7 @@ function createRuntime() {
     BezierCurve,
     BezierLine,
     PIDController,
+    PIDFCoefficients,
     emitCommands,
     formatPrintf,
     updateRunToPositionMotors,
@@ -612,7 +638,7 @@ self.onmessage = async (event: MessageEvent<WorkerInbound>) => {
     running = true;
     sharedFloats = msg.sharedBuffer ? new Float64Array(msg.sharedBuffer) : null;
 
-    const transpiled = transpileFtcJava(msg.code);
+    const transpiled = transpileFtcJavaCore(msg.code);
     if (!transpiled.success) {
       running = false;
       self.postMessage({
@@ -637,6 +663,9 @@ self.onmessage = async (event: MessageEvent<WorkerInbound>) => {
       },
       toDegrees(rad: number) {
         return (rad * 180) / Math.PI;
+      },
+      clip(val: number, min: number, max: number) {
+        return Math.max(min, Math.min(max, val));
       },
       format(fmt: string, ...args: unknown[]) {
         return rt.formatPrintf(fmt, args);
@@ -696,6 +725,7 @@ self.onmessage = async (event: MessageEvent<WorkerInbound>) => {
         'BezierCurve',
         'BezierLine',
         'PIDController',
+        'PIDFCoefficients',
         `return (async () => { ${transpiled.jsBody} });`
       );
 
@@ -715,7 +745,8 @@ self.onmessage = async (event: MessageEvent<WorkerInbound>) => {
         rt.Point,
         rt.BezierCurve,
         rt.BezierLine,
-        rt.PIDController
+        rt.PIDController,
+        rt.PIDFCoefficients
       );
 
       await runner();

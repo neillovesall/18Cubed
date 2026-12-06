@@ -1,21 +1,67 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
-    --bg-canvas: #0b0d11;
-    --bg-panel: #11141b;
-    --bg-elevated: #171c26;
-    --bg-hover: #1f2633;
-    --border-subtle: #242c3b;
-    --border-strong: #334155;
-    --accent-amber: #f59e0b;
-    --accent-cyan: #38bdf8;
-    --accent-red: #ef4444;
-    --accent-green: #22c55e;
+  :root,
+  html.dark {
+    color-scheme: dark;
+    --bg-canvas: #0e1015;
+    --surface: #14171f;
+    --surface-elevated: #1b1f2a;
+    --surface-hover: #232836;
+    --surface-glass: rgba(20, 23, 31, 0.86);
+    --border-subtle: rgba(255, 255, 255, 0.085);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text-primary: #f3f5f9;
+    --text-secondary: #a8b2c5;
+    --text-muted: #707b90;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --accent-soft: rgba(59, 130, 246, 0.15);
+    --accent-fg: #ffffff;
+    --success: #22c55e;
+    --success-soft: rgba(34, 197, 94, 0.14);
+    --warning: #f59e0b;
+    --warning-soft: rgba(245, 158, 11, 0.14);
+    --danger: #ef4444;
+    --danger-soft: rgba(239, 68, 68, 0.14);
+    --scrollbar-track: transparent;
+    --scrollbar-thumb: rgba(148, 163, 184, 0.24);
+    --scrollbar-thumb-hover: rgba(148, 163, 184, 0.45);
+    --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+
+  html.light {
+    color-scheme: light;
+    --bg-canvas: #eef1f6;
+    --surface: #ffffff;
+    --surface-elevated: #f5f7fa;
+    --surface-hover: #eaedf4;
+    --surface-glass: rgba(255, 255, 255, 0.88);
+    --border-subtle: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.18);
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: rgba(37, 99, 235, 0.11);
+    --accent-fg: #ffffff;
+    --success: #16a34a;
+    --success-soft: rgba(22, 163, 74, 0.12);
+    --warning: #d97706;
+    --warning-soft: rgba(217, 119, 6, 0.12);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.11);
+    --scrollbar-track: transparent;
+    --scrollbar-thumb: rgba(15, 23, 42, 0.18);
+    --scrollbar-thumb-hover: rgba(15, 23, 42, 0.36);
+    --shadow-float: 0 10px 30px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
   }
 
   * {
     box-sizing: border-box;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
 
   html,
@@ -25,92 +71,148 @@
     width: 100%;
     margin: 0;
     padding: 0;
-    font-family: 'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     background-color: var(--bg-canvas);
-    color: #e2e8f0;
+    color: var(--text-primary);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
   }
 
   code,
   pre,
   .font-mono {
-    font-family: 'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 }
 
-/* Crisp engineering scrollbars */
+/* Custom modern overlay-style scrollbars synced to Light & Dark themes */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 ::-webkit-scrollbar-track {
-  background: #0d1016;
+  background: var(--scrollbar-track);
 }
 ::-webkit-scrollbar-thumb {
-  background: #283244;
-  border-radius: 3px;
+  background-color: var(--scrollbar-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3b4963;
+  background-color: var(--scrollbar-thumb-hover);
 }
 
-/* Precision technical grid overlay utility */
-.cad-panel {
-  background-color: #11141b;
-  border-color: #242c3b;
+/* Studio Surface Primitives */
+.studio-panel {
+  background-color: var(--surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
 }
 
-.cad-input {
-  background-color: #0b0e14;
-  border: 1px solid #263042;
-  color: #e2e8f0;
-  border-radius: 4px;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 11px;
-  padding: 3px 6px;
+.studio-card {
+  background-color: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+.studio-glass {
+  background-color: var(--surface-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-float);
+}
+
+.studio-input {
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: 7px;
+  font-size: 12px;
+  padding: 5px 8px;
   outline: none;
-  transition: border-color 0.12s ease;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
-.cad-input:focus {
-  border-color: #f59e0b;
+.studio-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
-.cad-btn {
+select.studio-input {
+  padding-right: 1.75rem;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.studio-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   font-size: 12px;
   font-weight: 500;
-  border-radius: 4px;
-  padding: 5px 10px;
-  border: 1px solid #2a3447;
-  background-color: #161b24;
-  color: #cbd5e1;
+  border-radius: 7px;
+  padding: 6px 11px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--surface-elevated);
+  color: var(--text-primary);
   cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
 }
 
-.cad-btn:hover:not(:disabled) {
-  background-color: #1e2532;
-  border-color: #3d4b66;
-  color: #f8fafc;
+.studio-btn:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 
-.cad-btn:disabled {
-  opacity: 0.45;
+.studio-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.studio-btn:disabled {
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
-.cad-btn-primary {
-  background-color: #d97706;
-  border-color: #f59e0b;
-  color: #0b0d11;
+.studio-btn-primary {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
   font-weight: 600;
 }
 
-.cad-btn-primary:hover:not(:disabled) {
-  background-color: #f59e0b;
-  border-color: #fbbf24;
-  color: #0b0d11;
+.studio-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+/* Range slider crisp studio styling */
+input[type='range'] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Keycap badge */
+.kbd-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 600;
+  background-color: var(--surface-hover);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
 }

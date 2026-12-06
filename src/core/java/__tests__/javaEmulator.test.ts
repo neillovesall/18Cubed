@@ -139,4 +139,34 @@ describe('FTC Java Transpiler & Pluggable WASM JVM Adapter', () => {
     expect(res.jsBody).toContain('Math.trunc(');
     expect(res.jsBody).toContain('function clamp(');
   });
+
+  it('transpiles ArrayList<>, array initializers, .equals(), System.out.println, and awaits user void helpers', () => {
+    const helperJava = `
+      @Autonomous(name="Helper Auto")
+      public class HelperAuto extends LinearOpMode {
+          @Override
+          public void runOpMode() {
+              double[] targets = {12.0, 24.0};
+              String mode = "RED";
+              waitForStart();
+              if (mode.equals("RED")) {
+                  fireBurst(targets[0]);
+              }
+              System.out.println("Done");
+          }
+
+          private void fireBurst(double dist) {
+              telemetry.addData("Dist", dist);
+              telemetry.update();
+              sleep(250);
+          }
+      }
+    `;
+    const res = transpileFtcJava(helperJava);
+    expect(res.success, res.error).toBe(true);
+    expect(res.jsBody).toContain('[12.0, 24.0]');
+    expect(res.jsBody).toContain('await fireBurst(');
+    expect(res.jsBody).toContain('=== ("RED")');
+    expect(res.jsBody).toContain('telemetry.addLine(String(');
+  });
 });

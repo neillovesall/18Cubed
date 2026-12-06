@@ -12,28 +12,37 @@ export class InputController {
   private onQuickReset?: () => void;
   private onToggleFieldCentric?: () => void;
   private onGamepadCountChange?: (count: number) => void;
+  private isDriveModeActive?: () => boolean;
   private lastGamepadCount = 0;
 
   attach(callbacks: {
     onQuickReset: () => void;
     onToggleFieldCentric: () => void;
     onGamepadCountChange: (count: number) => void;
+    isDriveModeActive?: () => boolean;
   }): () => void {
     this.onQuickReset = callbacks.onQuickReset;
     this.onToggleFieldCentric = callbacks.onToggleFieldCentric;
     this.onGamepadCountChange = callbacks.onGamepadCountChange;
+    this.isDriveModeActive = callbacks.isDriveModeActive;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
+      const target = e.target;
+      const el = target instanceof Element ? target : null;
       // Do not hijack typing inside Monaco Editor, inputs, or textareas
       if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable ||
-          target.closest('.monaco-editor'))
+        el !== null &&
+        (el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.tagName === 'SELECT' ||
+          (el as HTMLElement).isContentEditable ||
+          Boolean(el.closest('.monaco-editor')))
       ) {
+        return;
+      }
+
+      // Only capture field-drive shortcuts when the user is actually in Field/Code mode with no modal open
+      if (this.isDriveModeActive && !this.isDriveModeActive()) {
         return;
       }
 

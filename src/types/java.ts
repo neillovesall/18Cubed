@@ -12,6 +12,25 @@ export interface TelemetryLine {
   value: string;
 }
 
+export interface JavaDiagnostic {
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+  line: number;
+  column: number;
+  endLine?: number;
+  endColumn?: number;
+  source: 'java-parser' | 'ftc-semantic' | 'hardwareMap';
+}
+
+export interface JavaCompileReport {
+  valid: boolean;
+  className: string | null;
+  opModeType: 'LinearOpMode' | 'OpMode' | 'Unknown';
+  diagnostics: JavaDiagnostic[];
+  referencedDevices: string[];
+  parseTimeMs: number;
+}
+
 export interface EmulatorCommandPacket {
   motors: Record<string, {
     power: number;

@@ -1,22 +1,30 @@
 import React, { useState } from 'react';
 import {
-  Move,
-  RotateCw,
-  FlipHorizontal2,
-  Trash2,
-  Download,
+  ArrowsOutCardinal,
+  ArrowClockwise,
+  FlipHorizontal,
+  Trash,
+  DownloadSimple,
   Magnet,
-  Box,
+  Cube,
   Crosshair,
-  AlertTriangle,
   Wrench,
-  FileSpreadsheet,
+  Table,
   Sliders,
-} from 'lucide-react';
+  Copy,
+  Eye,
+  EyeSlash,
+  LockSimple,
+  LockSimpleOpen,
+  ArrowSquareOut,
+} from '@phosphor-icons/react';
+import { toast } from 'sonner';
 import { useCadStore } from '../../store/useCadStore';
+import { useUiStore } from '../../store/useUiStore';
 import { GRID_SPECS } from '../../core/cad/snapping';
 import { exportBomCsv } from '../../core/cad/geometryMath';
 import { PARTS_BY_ID } from '../../data/partsCatalog';
+import { FloatingSidebar, StudioTooltip } from '../ui/UiPrimitives';
 import type { GridSystemId } from '../../types/cad';
 
 const RAD_TO_DEG = 180 / Math.PI;
@@ -24,6 +32,9 @@ const DEG_TO_RAD = Math.PI / 180;
 
 export const InspectorPanel: React.FC = () => {
   const [tab, setTab] = useState<'inspect' | 'bom'>('inspect');
+
+  const rightOpen = useUiStore((s) => s.rightSidebarOpen);
+  const toggleRight = useUiStore((s) => s.toggleRightSidebar);
 
   const parts = useCadStore((s) => s.parts);
   const selectedPartId = useCadStore((s) => s.selectedPartId);
@@ -43,12 +54,12 @@ export const InspectorPanel: React.FC = () => {
   const units = useCadStore((s) => s.units);
   const setUnits = useCadStore((s) => s.setUnits);
   const updatePartTransform = useCadStore((s) => s.updatePartTransform);
+  const updatePartProps = useCadStore((s) => s.updatePartProps);
+  const duplicateSelectedPart = useCadStore((s) => s.duplicateSelectedPart);
   const deleteSelectedPart = useCadStore((s) => s.deleteSelectedPart);
   const mirrorSelectedPart = useCadStore((s) => s.mirrorSelectedPart);
   const insertAdapterBracket = useCadStore((s) => s.insertAdapterBracket);
 
-  const sizing = useCadStore((s) => s.sizing);
-  const collisions = useCadStore((s) => s.collisions);
   const com = useCadStore((s) => s.com);
   const bom = useCadStore((s) => s.bom);
   const crossovers = useCadStore((s) => s.crossovers);
@@ -71,210 +82,158 @@ export const InspectorPanel: React.FC = () => {
     a.href = url;
     a.download = '18cubed-ftc-bom.csv';
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast.success('Exported verified Bill of Materials CSV');
   };
 
   return (
-    <aside className="w-[300px] shrink-0 bg-[#11141b] border-l border-[#242c3b] flex flex-col h-full overflow-hidden">
+    <FloatingSidebar side="right" open={rightOpen} onToggle={toggleRight} width={316} title="Inspector">
       {/* Sub-Tabs */}
-      <div className="p-2 border-b border-[#242c3b] flex gap-1 bg-[#0e1118]">
+      <div className="p-2 border-b border-[var(--border-subtle)] flex gap-1">
         <button
           onClick={() => setTab('inspect')}
-          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
             tab === 'inspect'
-              ? 'bg-[#1c2330] text-amber-400 border border-amber-500/40'
-              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
           }`}
         >
-          <Sliders className="w-3.5 h-3.5" />
-          <span>Precision CAD</span>
+          <Sliders size={14} weight="duotone" />
+          <span>Edit &amp; Tree</span>
         </button>
         <button
           onClick={() => setTab('bom')}
-          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded text-xs font-semibold cursor-pointer ${
+          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
             tab === 'bom'
-              ? 'bg-[#1c2330] text-amber-400 border border-amber-500/40'
-              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
           }`}
         >
-          <FileSpreadsheet className="w-3.5 h-3.5" />
-          <span>Live BOM ({bom.length})</span>
+          <Table size={14} weight="duotone" />
+          <span>BOM ({bom.length})</span>
         </button>
       </div>
 
       {tab === 'inspect' ? (
-        <div className="flex-1 overflow-y-auto p-2.5 space-y-3.5">
-          {/* CAD Snap & Overlay Controls */}
-          <section className="p-2 rounded bg-[#0d1017] border border-[#222a38] space-y-2">
+        <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
+          {/* Selected Component Full Editor */}
+          <section className="studio-card p-3 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-mono uppercase text-slate-400 font-semibold">
-                Mate Grid &amp; Gizmo
-              </span>
-              <div className="flex items-center gap-1 text-[10px] font-mono">
-                <button
-                  onClick={() => setUnits('in')}
-                  className={`px-1.5 py-0.5 rounded cursor-pointer ${
-                    units === 'in' ? 'bg-amber-500 text-black font-bold' : 'bg-[#171c26] text-slate-400'
-                  }`}
-                >
-                  IN
-                </button>
-                <button
-                  onClick={() => setUnits('mm')}
-                  className={`px-1.5 py-0.5 rounded cursor-pointer ${
-                    units === 'mm' ? 'bg-amber-500 text-black font-bold' : 'bg-[#171c26] text-slate-400'
-                  }`}
-                >
-                  MM
-                </button>
-              </div>
-            </div>
-
-            <select
-              value={activeGrid}
-              onChange={(e) => setActiveGrid(e.target.value as GridSystemId)}
-              className="cad-input w-full text-xs !py-1"
-            >
-              {Object.values(GRID_SPECS).map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.label}
-                </option>
-              ))}
-            </select>
-
-            <div className="grid grid-cols-2 gap-1">
-              <button
-                onClick={() => setGizmoMode('translate')}
-                className={`cad-btn !py-1 text-[11px] ${
-                  gizmoMode === 'translate' ? '!border-amber-500 !text-amber-300' : ''
-                }`}
-              >
-                <Move className="w-3 h-3" /> Translate
-              </button>
-              <button
-                onClick={() => setGizmoMode('rotate')}
-                className={`cad-btn !py-1 text-[11px] ${
-                  gizmoMode === 'rotate' ? '!border-amber-500 !text-amber-300' : ''
-                }`}
-              >
-                <RotateCw className="w-3 h-3" /> Rotate
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1">
-              <button
-                onClick={() => setMagneticSnap(!magneticSnapEnabled)}
-                className={`cad-btn !py-1 text-[11px] ${
-                  magneticSnapEnabled ? '!border-emerald-500/60 !text-emerald-400' : ''
-                }`}
-              >
-                <Magnet className="w-3 h-3" /> Snap {magneticSnapEnabled ? 'ON' : 'OFF'}
-              </button>
-              <button
-                onClick={toggleSizingCube}
-                className={`cad-btn !py-1 text-[11px] ${
-                  showSizingCube ? '!border-amber-500/60 !text-amber-300' : ''
-                }`}
-              >
-                <Box className="w-3 h-3" /> 18&quot; Cube
-              </button>
-              <button
-                onClick={toggleCoM}
-                className={`cad-btn !py-1 text-[11px] ${
-                  showCoM ? '!border-sky-500/60 !text-sky-300' : ''
-                }`}
-              >
-                <Crosshair className="w-3 h-3" /> 3D CoM
-              </button>
-              <button
-                onClick={toggleMates}
-                className={`cad-btn !py-1 text-[11px] ${
-                  showMates ? '!border-sky-500/60 !text-sky-300' : ''
-                }`}
-              >
-                <Wrench className="w-3 h-3" /> Mate Pins
-              </button>
-            </div>
-          </section>
-
-          {/* Smart Crossover Assist Alerts */}
-          {(activeCrossoverAlert || crossovers.length > 0) && (
-            <section className="p-2 rounded bg-[#141c27] border border-sky-500/40 space-y-1.5">
-              <div className="text-[11px] font-mono font-semibold text-sky-400 flex items-center gap-1.5">
-                <Wrench className="w-3.5 h-3.5" />
-                <span>CROSS-VENDOR ASSIST</span>
-              </div>
-              {(activeCrossoverAlert ? [activeCrossoverAlert] : crossovers.slice(0, 2)).map(
-                (sug, i) => (
-                  <div key={i} className="text-[10px] text-slate-300 space-y-1">
-                    <p className="leading-snug">{sug.note}</p>
-                    <button
-                      onClick={() => insertAdapterBracket(sug)}
-                      className="cad-btn !py-1 !px-2 text-[10px] w-full !border-sky-500/60 !text-sky-300"
-                    >
-                      + Insert {sug.adapterName}
-                    </button>
-                  </div>
-                )
-              )}
-            </section>
-          )}
-
-          {/* Selected Part Exact Transform Inspector */}
-          <section className="p-2 rounded bg-[#0d1017] border border-[#222a38] space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-mono uppercase text-slate-400 font-semibold">
-                Selected Component
+              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                Selected Part
               </span>
               {selectedPart && (
-                <span className="text-[10px] font-mono text-amber-400 uppercase">
-                  {selectedPart.slot}
-                </span>
+                <div className="flex items-center gap-1">
+                  <StudioTooltip content={selectedPart.hidden ? 'Show part' : 'Hide part'}>
+                    <button
+                      onClick={() => updatePartProps(selectedPart.instanceId, { hidden: !selectedPart.hidden })}
+                      className="p-1 rounded hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] cursor-pointer"
+                    >
+                      {selectedPart.hidden ? <EyeSlash size={13} /> : <Eye size={13} />}
+                    </button>
+                  </StudioTooltip>
+                  <StudioTooltip content={selectedPart.locked ? 'Unlock transform' : 'Lock transform'}>
+                    <button
+                      onClick={() => updatePartProps(selectedPart.instanceId, { locked: !selectedPart.locked })}
+                      className="p-1 rounded hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] cursor-pointer"
+                    >
+                      {selectedPart.locked ? <LockSimple size={13} className="text-amber-500" /> : <LockSimpleOpen size={13} />}
+                    </button>
+                  </StudioTooltip>
+                </div>
               )}
             </div>
 
             {selectedPart ? (
-              <div className="space-y-2">
-                <div>
-                  <div className="text-xs font-semibold text-slate-100">{selectedPart.name}</div>
-                  <div className="text-[10px] font-mono text-slate-500">
-                    {selectedManifest
-                      ? `${selectedManifest.vendor} | ${selectedManifest.sku} | ${selectedManifest.massKg}kg`
-                      : `Custom CAD | ${(selectedPart.customMassKg ?? 0.15).toFixed(3)}kg`}
-                  </div>
+              <div className="space-y-2.5">
+                {/* Editable Part Name + Color Swatch */}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={selectedPart.name}
+                    onChange={(e) =>
+                      updatePartProps(
+                        selectedPart.instanceId,
+                        { name: e.target.value },
+                        `name:${selectedPart.instanceId}`
+                      )
+                    }
+                    className="studio-input flex-1 min-w-0 font-medium"
+                  />
+                  <StudioTooltip content="Override part finish color">
+                    <input
+                      type="color"
+                      value={selectedPart.colorOverrideHex ?? selectedManifest?.colorHex ?? '#3b82f6'}
+                      onChange={(e) =>
+                        updatePartProps(
+                          selectedPart.instanceId,
+                          { colorOverrideHex: e.target.value },
+                          `color:${selectedPart.instanceId}`
+                        )
+                      }
+                      className="w-7 h-7 rounded cursor-pointer border border-[var(--border-subtle)] bg-transparent shrink-0"
+                    />
+                  </StudioTooltip>
+                  {selectedPart.colorOverrideHex && (
+                    <StudioTooltip content="Reset to factory vendor finish color">
+                      <button
+                        onClick={() => updatePartProps(selectedPart.instanceId, { colorOverrideHex: '' })}
+                        className="studio-btn !px-1.5 !py-1 text-[10px] shrink-0"
+                      >
+                        Reset
+                      </button>
+                    </StudioTooltip>
+                  )}
+                </div>
+
+                <div className="text-[11px] font-mono text-[var(--text-secondary)] flex items-center justify-between">
+                  <span className="truncate">
+                    {selectedManifest ? `${selectedManifest.vendor} · ${selectedManifest.sku}` : 'Custom CAD'}
+                  </span>
+                  <span className="shrink-0 font-semibold text-[var(--text-primary)]">
+                    {((selectedPart.customMassKg ?? selectedManifest?.massKg ?? 0.15) * 1000).toFixed(0)}g
+                  </span>
                 </div>
 
                 {/* Position X / Y / Z */}
                 <div>
-                  <div className="text-[10px] font-mono text-slate-500 mb-1">
-                    POSITION ({units})
+                  <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] mb-1">
+                    <span className="font-semibold uppercase">Position ({units})</span>
+                    <div className="flex gap-1 font-mono">
+                      {(['in', 'mm'] as const).map((u) => (
+                        <button
+                          key={u}
+                          onClick={() => setUnits(u)}
+                          className={`px-1.5 py-0.5 rounded uppercase cursor-pointer ${
+                            units === u ? 'bg-[var(--accent)] text-white font-bold' : 'bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {u}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="grid grid-cols-3 gap-1.5">
                     {(['x', 'y', 'z'] as const).map((axis) => (
-                      <label key={axis} className="flex flex-col gap-0.5">
-                        <span className="text-[9px] font-mono uppercase text-slate-500">
-                          {axis}
-                        </span>
+                      <label key={axis} className="space-y-0.5">
+                        <span className="text-[10px] font-mono uppercase text-[var(--text-muted)]">{axis}</span>
                         <input
                           type="number"
                           step={units === 'mm' ? 1 : 0.1}
+                          disabled={selectedPart.locked}
                           value={toDisplayUnit(selectedPart.position[axis])}
                           onChange={(e) => {
                             const num = parseFloat(e.target.value);
                             if (Number.isNaN(num)) return;
                             updatePartTransform(
                               selectedPart.instanceId,
-                              {
-                                position: {
-                                  ...selectedPart.position,
-                                  [axis]: fromDisplayUnit(num),
-                                },
-                              },
+                              { position: { ...selectedPart.position, [axis]: fromDisplayUnit(num) } },
                               false,
-                              false
+                              true,
+                              `pos:${selectedPart.instanceId}:${axis}`
                             );
                           }}
-                          className="cad-input w-full"
+                          className="studio-input w-full font-mono"
                         />
                       </label>
                     ))}
@@ -283,138 +242,219 @@ export const InspectorPanel: React.FC = () => {
 
                 {/* Rotation RX / RY / RZ */}
                 <div>
-                  <div className="text-[10px] font-mono text-slate-500 mb-1">ROTATION (deg)</div>
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className="text-[10px] font-semibold uppercase text-[var(--text-muted)] mb-1">
+                    Rotation (deg)
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
                     {(['x', 'y', 'z'] as const).map((axis) => (
-                      <label key={axis} className="flex flex-col gap-0.5">
-                        <span className="text-[9px] font-mono uppercase text-slate-500">
-                          R{axis}
-                        </span>
+                      <label key={axis} className="space-y-0.5">
+                        <span className="text-[10px] font-mono uppercase text-[var(--text-muted)]">R{axis}</span>
                         <input
                           type="number"
                           step={5}
+                          disabled={selectedPart.locked}
                           value={Math.round(selectedPart.rotation[axis] * RAD_TO_DEG)}
                           onChange={(e) => {
                             const num = parseFloat(e.target.value);
                             if (Number.isNaN(num)) return;
                             updatePartTransform(
                               selectedPart.instanceId,
-                              {
-                                rotation: {
-                                  ...selectedPart.rotation,
-                                  [axis]: num * DEG_TO_RAD,
-                                },
-                              },
+                              { rotation: { ...selectedPart.rotation, [axis]: num * DEG_TO_RAD } },
                               false,
-                              false
+                              true,
+                              `rot:${selectedPart.instanceId}:${axis}`
                             );
                           }}
-                          className="cad-input w-full"
+                          className="studio-input w-full font-mono"
                         />
                       </label>
                     ))}
                   </div>
                 </div>
 
-                {/* Mirror & Delete Actions */}
-                <div className="grid grid-cols-3 gap-1 pt-1">
-                  <button
-                    onClick={() => mirrorSelectedPart('x')}
-                    className="cad-btn !py-1 !px-1.5 text-[10px]"
-                    title="Mirror across X centerline"
-                  >
-                    <FlipHorizontal2 className="w-3 h-3" /> Mir X
-                  </button>
-                  <button
-                    onClick={() => mirrorSelectedPart('z')}
-                    className="cad-btn !py-1 !px-1.5 text-[10px]"
-                    title="Mirror across Z centerline"
-                  >
-                    <FlipHorizontal2 className="w-3 h-3 rotate-90" /> Mir Z
-                  </button>
-                  <button
-                    onClick={deleteSelectedPart}
-                    className="cad-btn !py-1 !px-1.5 text-[10px] hover:!border-red-500/70 hover:!text-red-400"
-                    title="Delete selected part"
-                  >
-                    <Trash2 className="w-3 h-3" /> Del
-                  </button>
+                {/* Scale / Resize X / Y / Z */}
+                <div>
+                  <div className="text-[10px] font-semibold uppercase text-[var(--text-muted)] mb-1">
+                    Scale Multiplier (Edit Size)
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['x', 'y', 'z'] as const).map((axis) => (
+                      <label key={axis} className="space-y-0.5">
+                        <span className="text-[10px] font-mono uppercase text-[var(--text-muted)]">S{axis}</span>
+                        <input
+                          type="number"
+                          step={0.05}
+                          min={0.1}
+                          max={4}
+                          disabled={selectedPart.locked}
+                          value={Math.round(selectedPart.scale[axis] * 100) / 100}
+                          onChange={(e) => {
+                            const num = parseFloat(e.target.value);
+                            if (Number.isNaN(num)) return;
+                            updatePartTransform(
+                              selectedPart.instanceId,
+                              { scale: { ...selectedPart.scale, [axis]: num } },
+                              false,
+                              true,
+                              `scale:${selectedPart.instanceId}:${axis}`
+                            );
+                          }}
+                          className="studio-input w-full font-mono"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Quick Part Actions */}
+                <div className="grid grid-cols-4 gap-1 pt-1">
+                  <StudioTooltip content="Duplicate part" shortcut="Ctrl+D">
+                    <button onClick={duplicateSelectedPart} className="studio-btn !p-1.5 text-[11px]">
+                      <Copy size={13} />
+                    </button>
+                  </StudioTooltip>
+                  <StudioTooltip content="Mirror across X centerline">
+                    <button onClick={() => mirrorSelectedPart('x')} className="studio-btn !p-1.5 text-[11px]">
+                      <FlipHorizontal size={13} /> X
+                    </button>
+                  </StudioTooltip>
+                  <StudioTooltip content="Mirror across Z centerline">
+                    <button onClick={() => mirrorSelectedPart('z')} className="studio-btn !p-1.5 text-[11px]">
+                      <FlipHorizontal size={13} className="rotate-90" /> Z
+                    </button>
+                  </StudioTooltip>
+                  <StudioTooltip content="Delete selected part" shortcut="Del">
+                    <button
+                      onClick={deleteSelectedPart}
+                      disabled={selectedPart.locked}
+                      className="studio-btn !p-1.5 text-[11px] hover:!text-red-500 hover:!border-red-500/40"
+                    >
+                      <Trash size={13} />
+                    </button>
+                  </StudioTooltip>
                 </div>
               </div>
             ) : (
-              <div className="text-[11px] text-slate-500 py-2">
-                Click any component on the 3D robot to inspect coordinates, snap, mirror, or rotate.
-              </div>
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed py-1">
+                Click any component on the 3D robot or click an Edit icon in the Subsystems panel to adjust coordinates, rotation, scale, color, or mirror it.
+              </p>
             )}
           </section>
 
-          {/* 18" Sizing, CoM & Clash Report */}
-          <section className="p-2 rounded bg-[#0d1017] border border-[#222a38] space-y-2">
-            <div className="text-[11px] font-mono uppercase text-slate-400 font-semibold">
-              Inspection &amp; Mass Properties
-            </div>
-            <div className="grid grid-cols-3 gap-1 text-center font-mono">
-              <div className="p-1.5 rounded bg-[#121620] border border-[#202837]">
-                <div className="text-[9px] text-slate-500">WIDTH (X)</div>
-                <div className={`text-xs font-bold ${sizing.widthIn > 18 ? 'text-red-400' : 'text-slate-100'}`}>
-                  {sizing.widthIn.toFixed(2)}&quot;
-                </div>
-              </div>
-              <div className="p-1.5 rounded bg-[#121620] border border-[#202837]">
-                <div className="text-[9px] text-slate-500">LENGTH (Z)</div>
-                <div className={`text-xs font-bold ${sizing.depthIn > 18 ? 'text-red-400' : 'text-slate-100'}`}>
-                  {sizing.depthIn.toFixed(2)}&quot;
-                </div>
-              </div>
-              <div className="p-1.5 rounded bg-[#121620] border border-[#202837]">
-                <div className="text-[9px] text-slate-500">HEIGHT (Y)</div>
-                <div className={`text-xs font-bold ${sizing.heightIn > 18 ? 'text-red-400' : 'text-slate-100'}`}>
-                  {sizing.heightIn.toFixed(2)}&quot;
-                </div>
-              </div>
-            </div>
+          {/* CAD Gizmo, Grid & Overlays */}
+          <section className="studio-card p-3 space-y-2">
+            <span className="text-xs font-semibold text-[var(--text-primary)] block">
+              Snap Grid &amp; Viewport Overlays
+            </span>
+            <select
+              value={activeGrid}
+              onChange={(e) => setActiveGrid(e.target.value as GridSystemId)}
+              className="studio-input w-full pr-7 truncate"
+            >
+              {Object.values(GRID_SPECS).map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.label}
+                </option>
+              ))}
+            </select>
 
-            <div className="flex items-center justify-between text-[11px] font-mono pt-1">
-              <span className="text-slate-400">CoM Height:</span>
-              <span className="text-sky-400">{com.positionIn.y.toFixed(2)}&quot;</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={() => setGizmoMode('translate')}
+                className={`studio-btn !py-1 text-[11px] ${
+                  gizmoMode === 'translate' ? '!border-[var(--accent)] !text-[var(--accent)] !bg-[var(--accent-soft)]' : ''
+                }`}
+              >
+                <ArrowsOutCardinal size={13} /> Move
+              </button>
+              <button
+                onClick={() => setGizmoMode('rotate')}
+                className={`studio-btn !py-1 text-[11px] ${
+                  gizmoMode === 'rotate' ? '!border-[var(--accent)] !text-[var(--accent)] !bg-[var(--accent-soft)]' : ''
+                }`}
+              >
+                <ArrowClockwise size={13} /> Rotate
+              </button>
+              <button
+                onClick={() => setMagneticSnap(!magneticSnapEnabled)}
+                className={`studio-btn !py-1 text-[11px] ${
+                  magneticSnapEnabled ? '!border-emerald-500/50 !text-emerald-500' : ''
+                }`}
+              >
+                <Magnet size={13} /> Snap {magneticSnapEnabled ? 'On' : 'Off'}
+              </button>
+              <button
+                onClick={toggleSizingCube}
+                className={`studio-btn !py-1 text-[11px] ${
+                  showSizingCube ? '!border-[var(--accent)] !text-[var(--accent)]' : ''
+                }`}
+              >
+                <Cube size={13} /> 18&quot; Cube
+              </button>
+              <button
+                onClick={toggleCoM}
+                className={`studio-btn !py-1 text-[11px] ${
+                  showCoM ? '!border-[var(--accent)] !text-[var(--accent)]' : ''
+                }`}
+              >
+                <Crosshair size={13} /> 3D CoM
+              </button>
+              <button
+                onClick={toggleMates}
+                className={`studio-btn !py-1 text-[11px] ${
+                  showMates ? '!border-[var(--accent)] !text-[var(--accent)]' : ''
+                }`}
+              >
+                <Wrench size={13} /> Mate Pins
+              </button>
             </div>
-            <div className="flex items-center justify-between text-[11px] font-mono">
-              <span className="text-slate-400">Stability Rating:</span>
-              <span className={com.stabilityScore >= 70 ? 'text-emerald-400' : 'text-amber-400'}>
-                {com.stabilityScore}/100
-              </span>
-            </div>
-
-            {collisions.length > 0 && (
-              <div className="p-1.5 rounded bg-[#231114] border border-red-500/50 text-[10px] font-mono text-red-300 flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-red-400" />
-                <span>
-                  {collisions.length} part interpenetration(s) highlighted in red.
-                </span>
-              </div>
-            )}
           </section>
 
-          {/* Assembly Tree List */}
-          <section className="space-y-1">
-            <div className="text-[11px] font-mono uppercase text-slate-400 font-semibold">
+          {/* Cross-Vendor Adapter Assist */}
+          {(activeCrossoverAlert || crossovers.length > 0) && (
+            <section className="studio-card p-3 border-[var(--accent)] space-y-2">
+              <div className="text-xs font-semibold text-[var(--accent)] flex items-center gap-1.5">
+                <Wrench size={14} weight="duotone" />
+                <span>Cross-Vendor Adapter Assist</span>
+              </div>
+              {(activeCrossoverAlert ? [activeCrossoverAlert] : crossovers.slice(0, 1)).map((sug, i) => (
+                <div key={i} className="space-y-1.5 text-[11px] text-[var(--text-secondary)]">
+                  <p>{sug.note}</p>
+                  <button
+                    onClick={() => insertAdapterBracket(sug)}
+                    className="studio-btn w-full !py-1 text-[11px] text-[var(--accent)]"
+                  >
+                    + Insert {sug.adapterName}
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {/* Assembly Tree */}
+          <section className="space-y-1.5">
+            <div className="text-xs font-semibold text-[var(--text-secondary)] px-0.5">
               Assembly Tree ({parts.length})
             </div>
-            <div className="max-h-40 overflow-y-auto space-y-0.5 pr-1">
+            <div className="max-h-48 overflow-y-auto space-y-0.5 pr-1">
               {parts.map((p) => {
                 const isSel = p.instanceId === selectedPartId;
                 return (
                   <button
                     key={p.instanceId}
                     onClick={() => selectPart(p.instanceId)}
-                    className={`w-full text-left px-2 py-1 rounded text-[11px] font-mono flex items-center justify-between cursor-pointer ${
+                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] flex items-center justify-between cursor-pointer transition-colors ${
                       isSel
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50'
-                        : 'text-slate-400 hover:bg-[#171c26] hover:text-slate-200 border border-transparent'
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <span className="truncate">{p.name}</span>
-                    <span className="text-[9px] text-slate-500 uppercase ml-2">{p.slot}</span>
+                    <span className={`truncate ${p.hidden ? 'line-through opacity-50' : ''}`}>
+                      {p.name}
+                    </span>
+                    <span className="text-[10px] font-mono text-[var(--text-muted)] uppercase ml-2">
+                      {p.slot}
+                    </span>
                   </button>
                 );
               })}
@@ -422,45 +462,55 @@ export const InspectorPanel: React.FC = () => {
           </section>
         </div>
       ) : (
-        /* Live Bill of Materials (BOM) */
+        /* Verified Bill of Materials (BOM) */
         <div className="flex-1 flex flex-col overflow-hidden">
-          <div className="p-2.5 border-b border-[#222a38] bg-[#0d1017] flex items-center justify-between">
-            <div className="font-mono">
-              <div className="text-[10px] text-slate-500">EST. TOTAL COST / MASS</div>
-              <div className="text-xs font-bold text-slate-100">
+          <div className="p-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
+            <div>
+              <div className="text-[11px] text-[var(--text-muted)]">Verified MSRP &amp; Mass</div>
+              <div className="text-sm font-bold font-mono text-[var(--text-primary)]">
                 ${totalCost.toFixed(2)}{' '}
-                <span className="text-amber-400 ml-1">({com.totalMassKg.toFixed(2)} kg)</span>
+                <span className="text-[var(--accent)] ml-1">({com.totalMassKg.toFixed(3)} kg)</span>
               </div>
             </div>
-            <button onClick={handleDownloadCsv} className="cad-btn !py-1 !px-2 text-[11px]">
-              <Download className="w-3.5 h-3.5 text-amber-400" /> CSV
+            <button onClick={handleDownloadCsv} className="studio-btn !py-1 !px-2.5 text-xs">
+              <DownloadSimple size={14} /> CSV
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
             {bom.map((item) => (
-              <div
-                key={item.partId + item.name}
-                className="p-2 rounded bg-[#0d1017] border border-[#222a38] text-[11px]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-slate-200 truncate">{item.name}</span>
-                  <span className="font-mono text-amber-400 font-bold shrink-0">
+              <div key={item.partId + item.name} className="studio-card p-2.5 text-xs space-y-1">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-medium text-[var(--text-primary)] leading-snug">
+                    {item.name}
+                  </span>
+                  <span className="font-mono font-bold text-[var(--accent)] shrink-0">
                     ×{item.quantity}
                   </span>
                 </div>
-                <div className="flex items-center justify-between mt-0.5 text-[10px] font-mono text-slate-500">
-                  <span>
+                <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)]">
+                  <span className="truncate">
                     {item.vendor} · {item.sku}
                   </span>
-                  <span>
-                    {item.totalMassKg.toFixed(2)}kg · ${item.totalPriceUsd.toFixed(0)}
+                  <span className="shrink-0">
+                    {(item.totalMassKg * 1000).toFixed(0)}g · ${item.totalPriceUsd.toFixed(2)}
                   </span>
                 </div>
+                {item.sourceUrl && (
+                  <a
+                    href={item.sourceUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[10px] text-[var(--accent)] hover:underline"
+                  >
+                    Official Vendor Page <ArrowSquareOut size={11} />
+                  </a>
+                )}
               </div>
             ))}
           </div>
         </div>
       )}
-    </aside>
+    </FloatingSidebar>
   );
 };

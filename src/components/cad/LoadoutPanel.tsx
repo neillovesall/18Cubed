@@ -1,46 +1,58 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  Layers,
+  Stack,
   Package,
-  Upload,
-  Search,
-  Check,
+  UploadSimple,
+  MagnifyingGlass,
   Plus,
-  Wrench,
-} from 'lucide-react';
+  PencilSimple,
+  Printer,
+  ArrowSquareOut,
+  Spinner,
+} from '@phosphor-icons/react';
+import { toast } from 'sonner';
 import { BASE_FRAME_PRESETS, SUBSYSTEM_LOADOUTS } from '../../data/starterLoadouts';
 import { PARTS_CATALOG } from '../../data/partsCatalog';
 import { useCadStore } from '../../store/useCadStore';
 import { useSimStore } from '../../store/useSimStore';
+import { useUiStore } from '../../store/useUiStore';
 import { getVendorBadgeColor } from '../../core/cad/snapping';
 import { importCadFile } from '../../core/cad/cadImporter';
+import { FloatingSidebar, StudioTooltip } from '../ui/UiPrimitives';
 import type { SubsystemSlot, VendorId } from '../../types/cad';
 
 const SLOT_ORDER: { id: Exclude<SubsystemSlot, 'chassis' | 'electronics' | 'custom'>; label: string }[] = [
   { id: 'intake', label: 'Intake' },
-  { id: 'indexer', label: 'Indexer / Magazine' },
-  { id: 'turret', label: 'Turret Assembly' },
-  { id: 'shooter', label: 'Flywheel Shooter' },
+  { id: 'indexer', label: 'Indexer' },
+  { id: 'turret', label: 'Turret' },
+  { id: 'shooter', label: 'Shooter' },
   { id: 'slides', label: 'Linear Slides' },
-  { id: 'vision', label: 'Vision & Odometry' },
+  { id: 'vision', label: 'Vision & Odo' },
 ];
 
 export const LoadoutPanel: React.FC = () => {
-  const [tab, setTab] = useState<'loadout' | 'catalog'>('loadout');
-  const [activeSlot, setActiveSlot] = useState<Exclude<SubsystemSlot, 'chassis' | 'electronics' | 'custom'>>('turret');
+  const [tab, setTab] = useState<'subsystems' | 'parts' | 'import'>('subsystems');
   const [search, setSearch] = useState('');
   const [vendorFilter, setVendorFilter] = useState<VendorId | 'ALL'>('ALL');
   const [importing, setImporting] = useState(false);
-  const [importErr, setImportErr] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const leftOpen = useUiStore((s) => s.leftSidebarOpen);
+  const toggleLeft = useUiStore((s) => s.toggleLeftSidebar);
+  const setRightOpen = useUiStore((s) => s.setRightSidebarOpen);
 
   const baseFrameId = useCadStore((s) => s.baseFrameId);
   const activeLoadouts = useCadStore((s) => s.activeLoadouts);
   const selectBaseFrame = useCadStore((s) => s.selectBaseFrame);
   const equipSubsystemLoadout = useCadStore((s) => s.equipSubsystemLoadout);
+  const selectSlotPart = useCadStore((s) => s.selectSlotPart);
   const addCatalogPart = useCadStore((s) => s.addCatalogPart);
   const addImportedPart = useCadStore((s) => s.addImportedPart);
+
   const setHubMode = useSimStore((s) => s.setHubMode);
+  const setWorkspaceMode = useSimStore((s) => s.setWorkspaceMode);
+
+  const currentBase = BASE_FRAME_PRESETS.find((b) => b.id === baseFrameId) ?? BASE_FRAME_PRESETS[0];
 
   const vendors = useMemo(() => {
     const set = new Set<VendorId>();
@@ -62,21 +74,16 @@ export const LoadoutPanel: React.FC = () => {
     });
   }, [search, vendorFilter]);
 
-  const slotOptions = useMemo(
-    () => SUBSYSTEM_LOADOUTS.filter((o) => o.slot === activeSlot),
-    [activeSlot]
-  );
-
   const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setImporting(true);
-    setImportErr(null);
     try {
       const mesh = await importCadFile(file);
       addImportedPart(mesh);
+      toast.success(`Imported ${file.name}`);
     } catch (err) {
-      setImportErr(err instanceof Error ? err.message : 'Failed to import CAD file');
+      toast.error(err instanceof Error ? err.message : 'Failed to import CAD file');
     } finally {
       setImporting(false);
       e.target.value = '';
@@ -84,193 +91,181 @@ export const LoadoutPanel: React.FC = () => {
   };
 
   return (
-    <aside className="w-[300px] shrink-0 bg-[#11141b] border-r border-[#242c3b] flex flex-col h-full overflow-hidden">
-      {/* Top Sub-Tabs */}
-      <div className="p-2 border-b border-[#242c3b] flex gap-1 bg-[#0e1118]">
-        <button
-          onClick={() => setTab('loadout')}
-          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded text-xs font-semibold cursor-pointer transition-colors ${
-            tab === 'loadout'
-              ? 'bg-[#1c2330] text-amber-400 border border-amber-500/40'
-              : 'text-slate-400 hover:text-slate-200 border border-transparent'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>Quick Loadout</span>
-        </button>
-        <button
-          onClick={() => setTab('catalog')}
-          className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded text-xs font-semibold cursor-pointer transition-colors ${
-            tab === 'catalog'
-              ? 'bg-[#1c2330] text-amber-400 border border-amber-500/40'
-              : 'text-slate-400 hover:text-slate-200 border border-transparent'
-          }`}
-        >
-          <Package className="w-3.5 h-3.5" />
-          <span>COTS Library</span>
-        </button>
+    <FloatingSidebar side="left" open={leftOpen} onToggle={toggleLeft} width={316} title="Build Library">
+      {/* Clean 3-Tab Switcher */}
+      <div className="p-2 border-b border-[var(--border-subtle)] flex gap-1">
+        {(
+          [
+            ['subsystems', 'Subsystems', <Stack size={14} key="s" weight="duotone" />],
+            ['parts', 'COTS Parts', <Package size={14} key="p" weight="duotone" />],
+            ['import', 'Import', <UploadSimple size={14} key="i" weight="duotone" />],
+          ] as const
+        ).map(([id, label, icon]) => (
+          <button
+            key={id}
+            onClick={() => setTab(id)}
+            className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+              tab === id
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            {icon}
+            <span>{label}</span>
+          </button>
+        ))}
       </div>
 
-      {tab === 'loadout' ? (
-        <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
-          {/* 1. Starter Base Frame Selector */}
-          <section>
-            <div className="flex items-center justify-between mb-1.5">
-              <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-400 font-semibold">
-                1. Base Chassis Frame
-              </h3>
-              <span className="text-[10px] font-mono text-slate-500">5 PRESETS</span>
+      {/* TAB 1: Simplified Subsystems Configurator */}
+      {tab === 'subsystems' && (
+        <div className="flex-1 overflow-y-auto p-3 space-y-4">
+          {/* Compact Base Chassis Picker */}
+          <section className="studio-card p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[var(--text-primary)]">Chassis Frame</span>
+              <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] font-semibold">
+                {currentBase.driveType}
+              </span>
             </div>
-            <div className="space-y-1.5">
-              {BASE_FRAME_PRESETS.map((preset) => {
-                const active = preset.id === baseFrameId;
-                return (
-                  <button
-                    key={preset.id}
-                    onClick={() => {
-                      selectBaseFrame(preset.id);
-                      setHubMode(preset.recommendedHub);
-                    }}
-                    className={`w-full text-left p-2 rounded border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#1a202c] border-amber-500/70'
-                        : 'bg-[#0d1017] border-[#222a38] hover:border-[#344258]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-100 truncate">
-                        {preset.name}
-                      </span>
-                      <span
-                        className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded uppercase shrink-0"
-                        style={{
-                          backgroundColor: `${getVendorBadgeColor(preset.vendor)}22`,
-                          color: getVendorBadgeColor(preset.vendor),
-                        }}
-                      >
-                        {preset.vendor}
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
-                      {preset.summary}
-                    </p>
-                    <div className="flex items-center justify-between mt-1.5 text-[10px] font-mono text-slate-500">
-                      <span>
-                        {preset.footprintIn[0]}&quot;×{preset.footprintIn[1]}&quot;
-                      </span>
-                      <span className="uppercase text-sky-400/90">{preset.driveType}</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            <select
+              value={baseFrameId}
+              onChange={(e) => {
+                const preset = BASE_FRAME_PRESETS.find((b) => b.id === e.target.value);
+                if (preset) {
+                  selectBaseFrame(preset.id);
+                  setHubMode(preset.recommendedHub);
+                  toast.success(`Loaded ${preset.name}`);
+                }
+              }}
+              className="studio-input w-full pr-7 truncate font-medium"
+            >
+              {BASE_FRAME_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[var(--text-secondary)] leading-snug">
+              {currentBase.summary}
+            </p>
           </section>
 
-          {/* 2. Subsystem Modular Swap Slots */}
-          <section>
-            <div className="flex items-center justify-between mb-1.5">
-              <h3 className="text-[11px] font-mono uppercase tracking-wider text-slate-400 font-semibold">
-                2. Subsystem Modules
-              </h3>
-              <span className="text-[10px] font-mono text-amber-400">1-CLICK SWAP</span>
+          {/* Clean Compact Subsystem Rows with Direct Edit Buttons */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between px-0.5">
+              <span className="text-xs font-semibold text-[var(--text-primary)]">Robot Subsystems</span>
+              <span className="text-[11px] text-[var(--text-muted)]">Swap or click Edit</span>
             </div>
 
-            {/* Slot Selector Grid */}
-            <div className="grid grid-cols-2 gap-1 mb-2">
+            <div className="space-y-2">
               {SLOT_ORDER.map((slot) => {
-                const isSelected = activeSlot === slot.id;
-                const equippedId = activeLoadouts[slot.id];
-                const isNone = equippedId?.endsWith('_none');
-                return (
-                  <button
-                    key={slot.id}
-                    onClick={() => setActiveSlot(slot.id)}
-                    className={`px-2 py-1.5 rounded text-left border text-[11px] font-medium cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-[#1f2633] border-amber-500 text-amber-300'
-                        : 'bg-[#0d1017] border-[#222a38] text-slate-300 hover:border-[#344258]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="truncate">{slot.label}</span>
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          isNone ? 'bg-slate-600' : 'bg-emerald-400'
-                        }`}
-                      />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                const options = SUBSYSTEM_LOADOUTS.filter((o) => o.slot === slot.id);
+                const equippedId = activeLoadouts[slot.id] ?? options[0]?.id;
+                const equippedOpt = options.find((o) => o.id === equippedId);
+                const isEquipped = Boolean(equippedOpt && equippedOpt.parts.length > 0);
 
-            {/* Options for selected slot */}
-            <div className="space-y-1.5">
-              {slotOptions.map((opt) => {
-                const equipped = activeLoadouts[activeSlot] === opt.id;
                 return (
-                  <button
-                    key={opt.id}
-                    onClick={() => equipSubsystemLoadout(activeSlot, opt.id)}
-                    className={`w-full text-left p-2 rounded border transition-colors cursor-pointer ${
-                      equipped
-                        ? 'bg-[#17212b] border-sky-500/70'
-                        : 'bg-[#0d1017] border-[#222a38] hover:border-[#38475e]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-semibold text-slate-100 leading-tight">
-                        {opt.name}
-                      </span>
-                      {equipped && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                  <div key={slot.id} className="studio-card p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isEquipped ? 'bg-emerald-500' : 'bg-[var(--border-strong)]'
+                          }`}
+                        />
+                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                          {slot.label}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[11px] font-mono text-[var(--text-secondary)]">
+                          {(equippedOpt?.massKg ?? 0).toFixed(2)} kg
+                        </span>
+                        {isEquipped && (
+                          <StudioTooltip content={`Select & edit ${slot.label} transform, size & color`}>
+                            <button
+                              onClick={() => {
+                                selectSlotPart(slot.id);
+                                setRightOpen(true);
+                              }}
+                              className="p-1 rounded-md bg-[var(--surface-hover)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white cursor-pointer transition-colors"
+                              aria-label={`Edit ${slot.label}`}
+                            >
+                              <PencilSimple size={12} weight="bold" />
+                            </button>
+                          </StudioTooltip>
+                        )}
+                      </div>
                     </div>
-                    <p className="text-[10px] text-slate-400 mt-0.5 leading-snug">
-                      {opt.summary}
-                    </p>
-                    <div className="flex items-center justify-between mt-1.5 text-[10px] font-mono">
-                      <span className="text-slate-500">{opt.specs}</span>
-                      <span className="text-amber-400 shrink-0">{opt.massKg.toFixed(2)}kg</span>
-                    </div>
-                  </button>
+
+                    <select
+                      value={equippedId}
+                      onChange={(e) => equipSubsystemLoadout(slot.id, e.target.value)}
+                      className="studio-input w-full pr-7 truncate text-xs"
+                    >
+                      {options.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 );
               })}
             </div>
           </section>
+
+          {/* Direct Jump to Custom 3D Print Part Studio */}
+          <button
+            onClick={() => setWorkspaceMode('studio')}
+            className="studio-btn w-full !py-2.5 justify-between px-3 text-xs"
+          >
+            <span className="flex items-center gap-2 font-semibold text-[var(--accent)]">
+              <Printer size={15} weight="duotone" /> Design Custom 3D Printed Part
+            </span>
+            <span className="text-[10px] font-mono text-[var(--text-muted)]">CSG →</span>
+          </button>
         </div>
-      ) : (
+      )}
+
+      {/* TAB 2: Multi-Vendor COTS Parts Library */}
+      {tab === 'parts' && (
         <div className="flex-1 flex flex-col overflow-hidden">
-          {/* Search & Vendor Filter */}
-          <div className="p-2.5 border-b border-[#222a38] space-y-2">
+          <div className="p-3 border-b border-[var(--border-subtle)] space-y-2">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
+              <MagnifyingGlass
+                size={14}
+                className="text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2"
+              />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search SKU, goBILDA, REV, Studica..."
-                className="cad-input w-full !pl-8 !py-1.5 text-xs"
+                placeholder="Search SKU, goBILDA, REV, Limelight..."
+                className="studio-input w-full !pl-8"
               />
             </div>
 
             <div className="flex flex-wrap gap-1">
               <button
                 onClick={() => setVendorFilter('ALL')}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer border ${
+                className={`px-2 py-0.5 rounded-md text-[10px] font-medium cursor-pointer transition-colors ${
                   vendorFilter === 'ALL'
-                    ? 'bg-amber-500 text-black border-amber-400 font-bold'
-                    : 'bg-[#0d1017] text-slate-400 border-[#242c3b]'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                ALL
+                All
               </button>
               {vendors.map((v) => (
                 <button
                   key={v}
                   onClick={() => setVendorFilter(v)}
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer border ${
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-medium cursor-pointer transition-colors ${
                     vendorFilter === v
-                      ? 'bg-[#1f2937] text-white border-amber-500'
-                      : 'bg-[#0d1017] text-slate-400 border-[#242c3b] hover:text-slate-200'
+                      ? 'bg-[var(--accent)] text-white'
+                      : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {v}
@@ -279,43 +274,46 @@ export const LoadoutPanel: React.FC = () => {
             </div>
           </div>
 
-          {/* COTS Parts List */}
-          <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
             {filteredCatalog.map((part) => (
               <div
                 key={part.id}
-                className="p-2 rounded bg-[#0d1017] border border-[#222a38] hover:border-[#37455e] transition-colors"
+                className="studio-card p-2.5 hover:border-[var(--border-strong)] transition-colors space-y-1.5"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-medium text-slate-100 leading-snug">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--text-primary)] leading-snug">
                       {part.name}
                     </div>
                     <div className="flex items-center gap-1.5 mt-0.5 text-[10px] font-mono">
-                      <span style={{ color: getVendorBadgeColor(part.vendor) }}>
+                      <span style={{ color: getVendorBadgeColor(part.vendor) }} className="font-semibold">
                         {part.vendor}
                       </span>
-                      <span className="text-slate-600">|</span>
-                      <span className="text-slate-400">{part.sku}</span>
-                      <span className="text-slate-600">|</span>
-                      <span className="text-sky-400/80">{part.sourceRepo}</span>
+                      <span className="text-[var(--text-muted)]">·</span>
+                      <span className="text-[var(--text-secondary)]">{part.sku}</span>
                     </div>
                   </div>
-                  <button
-                    onClick={() => addCatalogPart(part.id)}
-                    className="cad-btn !p-1 shrink-0"
-                    title="Snap part onto robot"
-                  >
-                    <Plus className="w-3.5 h-3.5 text-amber-400" />
-                  </button>
+                  <StudioTooltip content="Add & snap part onto robot">
+                    <button
+                      onClick={() => {
+                        addCatalogPart(part.id);
+                        setRightOpen(true);
+                        toast.success(`Added ${part.name}`);
+                      }}
+                      className="studio-btn studio-btn-primary !p-1.5 shrink-0"
+                    >
+                      <Plus size={13} weight="bold" />
+                    </button>
+                  </StudioTooltip>
                 </div>
-                <div className="flex items-center justify-between mt-1.5 text-[10px] font-mono text-slate-500">
+
+                <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)]">
                   <span>
                     {(part.dimensionsM.x * 1000).toFixed(0)}×{(part.dimensionsM.y * 1000).toFixed(0)}×
-                    {(part.dimensionsM.z * 1000).toFixed(0)}mm
+                    {(part.dimensionsM.z * 1000).toFixed(0)} mm
                   </span>
-                  <span>
-                    {part.massKg.toFixed(3)}kg · ${part.priceUsd.toFixed(2)}
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {(part.massKg * 1000).toFixed(0)}g · ${part.priceUsd.toFixed(2)}
                   </span>
                 </div>
               </div>
@@ -324,34 +322,61 @@ export const LoadoutPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Bottom Custom STEP / STL / 3MF Drop & Import Bar */}
-      <div className="p-2.5 border-t border-[#242c3b] bg-[#0d1017]">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".step,.stp,.stl,.3mf"
-          onChange={handleFileImport}
-          className="hidden"
-        />
-        <button
-          onClick={() => fileInputRef.current?.click()}
-          disabled={importing}
-          className="cad-btn w-full justify-center !py-1.5 text-xs"
-        >
-          {importing ? (
-            <Wrench className="w-3.5 h-3.5 animate-spin text-amber-400" />
-          ) : (
-            <Upload className="w-3.5 h-3.5 text-amber-400" />
-          )}
-          <span>{importing ? 'Tessellating CAD...' : 'Import .STEP / .STL / .3MF'}</span>
-        </button>
-        {importErr && (
-          <p className="text-[10px] text-red-400 font-mono mt-1 leading-tight">{importErr}</p>
-        )}
-        <p className="text-[10px] text-slate-500 font-mono mt-1 text-center">
-          Or drag &amp; drop CAD directly onto 3D viewport
-        </p>
-      </div>
-    </aside>
+      {/* TAB 3: Open-Source STEP / STL / 3MF Import & Community Repos */}
+      {tab === 'import' && (
+        <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
+          <div className="studio-card p-4 text-center space-y-2.5">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".step,.stp,.stl,.3mf"
+              onChange={handleFileImport}
+              className="hidden"
+            />
+            <div className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] mx-auto flex items-center justify-center">
+              {importing ? <Spinner size={20} className="animate-spin" /> : <UploadSimple size={20} weight="duotone" />}
+            </div>
+            <div className="font-semibold text-[var(--text-primary)]">
+              Import Official Vendor CAD Files
+            </div>
+            <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+              Drop any real <code className="font-mono">.STEP</code>, <code className="font-mono">.STL</code>, or{' '}
+              <code className="font-mono">.3MF</code> file from goBILDA, REV, Onshape, or Printables. OpenCascade WASM tessellates and auto-detects cylindrical mounting holes in a Web Worker.
+            </p>
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={importing}
+              className="studio-btn studio-btn-primary w-full !py-2"
+            >
+              {importing ? 'Converting CAD...' : 'Choose .STEP / .STL / .3MF File'}
+            </button>
+          </div>
+
+          <div className="studio-card p-3 space-y-2">
+            <div className="font-semibold text-[var(--text-primary)]">Open-Source FTC CAD Sources</div>
+            <div className="space-y-1.5">
+              {[
+                ['CadGrab-FTC (goBILDA + REV STEP Scraper)', 'https://github.com/Marcus-Minions/CadGrab-FTC'],
+                ['goBILDA Official STEP Downloads', 'https://www.gobilda.com/'],
+                ['REV Robotics Official CAD Library', 'https://www.revrobotics.com/'],
+                ['FTCDesign / Onshape Public Libraries', 'https://www.ftcdesign.org/'],
+                ['FIRST Official BIOBUZZ Field CAD', 'https://ftc-resources.firstinspires.org/ftc/field'],
+              ].map(([label, url]) => (
+                <a
+                  key={label}
+                  href={url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[var(--bg-canvas)] hover:bg-[var(--surface-hover)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  <span className="truncate">{label}</span>
+                  <ArrowSquareOut size={13} className="shrink-0 ml-2 text-[var(--accent)]" />
+                </a>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </FloatingSidebar>
   );
 };

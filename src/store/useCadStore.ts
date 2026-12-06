@@ -123,8 +123,9 @@ export interface CadState {
   // Actions
   selectBaseFrame: (frameId: string) => void;
   equipSubsystemLoadout: (slot: Exclude<SubsystemSlot, 'chassis' | 'electronics' | 'custom'>, optionId: string) => void;
+  selectSlotPart: (slot: SubsystemSlot) => void;
   addCatalogPart: (partId: string, initialPos?: Vec3) => void;
-  addImportedPart: (mesh: ImportedMeshData) => void;
+  addImportedPart: (mesh: ImportedMeshData, extra?: { colorHex?: string; priceUsd?: number; printMaterial?: string }) => void;
   selectPart: (instanceId: string | null) => void;
   setGizmoMode: (mode: 'translate' | 'rotate') => void;
   setActiveGrid: (grid: GridSystemId) => void;
@@ -137,8 +138,15 @@ export interface CadState {
     instanceId: string,
     patch: { position?: Vec3; rotation?: Vec3; scale?: Vec3 },
     applySnap?: boolean,
-    recordHistory?: boolean
+    recordHistory?: boolean,
+    coalesceKey?: string
   ) => void;
+  updatePartProps: (
+    instanceId: string,
+    patch: Partial<Pick<PlacedPart, 'name' | 'colorOverrideHex' | 'customMassKg' | 'customPriceUsd' | 'hidden' | 'locked' | 'slot'>>,
+    coalesceKey?: string
+  ) => void;
+  duplicateSelectedPart: () => void;
   deleteSelectedPart: () => void;
   mirrorSelectedPart: (axis: 'x' | 'z') => void;
   insertAdapterBracket: (suggestion: CrossoverSuggestion) => void;
@@ -154,6 +162,40 @@ function cloneParts(parts: PlacedPart[]): PlacedPart[] {
     scale: { ...p.scale },
     customDimensionsM: p.customDimensionsM ? { ...p.customDimensionsM } : undefined,
   }));
+}
+
+let lastHistoryCoalesceKey: string | null = null;
+let lastHistoryPushAtMs = 0;
+
+function pushHistory(
+  state: { past: PlacedPart[][]; future: PlacedPart[][]; parts: PlacedPart[] },
+  coalesceKey?: string
+) {
+  const now = Date.now();
+  if (
+    coalesceKey &&
+    coalesceKey === lastHistoryCoalesceKey &&
+    now - lastHistoryPushAtMs < 650 &&
+    state.past.length > 0
+  ) {
+    lastHistoryPushAtMs = now;
+    state.future = [];
+    return;
+  }
+  state.past.push(cloneParts(state.parts));
+  if (state.past.length > 50) state.past.shift();
+  state.future = [];
+  lastHistoryCoalesceKey = coalesceKey ?? null;
+  lastHistoryPushAtMs = now;
+}
+
+function applyMetrics(state: CadState) {
+  const m = recomputeMetrics(state.parts);
+  state.sizing = m.sizing;
+  state.collisions = m.collisions;
+  state.com = m.com;
+  state.bom = m.bom;
+  state.crossovers = m.crossovers;
 }
 
 export const useCadStore = create<CadState>()(
@@ -181,11 +223,8 @@ export const useCadStore = create<CadState>()(
       set((state) => {
         const preset = BASE_FRAME_PRESETS.find((b) => b.id === frameId);
         if (!preset) return;
-        state.past.push(cloneParts(state.parts));
-        if (state.past.length > 50) state.past.shift();
-        state.future = [];
+        pushHistory(state);
 
-        // Preserve non-chassis/non-electronics subsystems when swapping base frame!
         const preserved = state.parts.filter(
           (p) => p.slot !== 'chassis' && p.slot !== 'electronics'
         );
@@ -202,25 +241,16 @@ export const useCadStore = create<CadState>()(
         state.activeGrid = preset.gridSystem;
         state.parts = [...newBaseParts, ...preserved];
         state.selectedPartId = null;
-        state.lastSnapNote = `Swapped base frame to ${preset.name} (${preset.gridSystem})`;
-
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+        state.lastSnapNote = `Chassis: ${preset.name}`;
+        applyMetrics(state);
       }),
 
     equipSubsystemLoadout: (slot, optionId) =>
       set((state) => {
         const opt = SUBSYSTEM_LOADOUTS.find((o) => o.id === optionId && o.slot === slot);
         if (!opt) return;
-        state.past.push(cloneParts(state.parts));
-        if (state.past.length > 50) state.past.shift();
-        state.future = [];
+        pushHistory(state);
 
-        // Remove existing parts in that subsystem slot and snap new loadout in place
         const remaining = state.parts.filter((p) => p.slot !== slot);
         const added: PlacedPart[] = opt.parts.map((p) => ({
           ...p,
@@ -233,23 +263,21 @@ export const useCadStore = create<CadState>()(
         state.activeLoadouts[slot] = optionId;
         state.parts = [...remaining, ...added];
         state.selectedPartId = added[0]?.instanceId ?? null;
-        state.lastSnapNote = `Equipped ${opt.name} on ${slot} slot`;
+        state.lastSnapNote = `Equipped ${opt.name}`;
+        applyMetrics(state);
+      }),
 
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+    selectSlotPart: (slot) =>
+      set((state) => {
+        const found = state.parts.find((p) => p.slot === slot && !p.hidden);
+        if (found) state.selectedPartId = found.instanceId;
       }),
 
     addCatalogPart: (partId, initialPos) =>
       set((state) => {
         const manifest = PARTS_BY_ID[partId];
         if (!manifest) return;
-        state.past.push(cloneParts(state.parts));
-        if (state.past.length > 50) state.past.shift();
-        state.future = [];
+        pushHistory(state);
 
         const rawPos = initialPos ?? {
           x: 0,
@@ -277,46 +305,35 @@ export const useCadStore = create<CadState>()(
 
         state.parts.push(newPart);
         state.selectedPartId = newPart.instanceId;
-
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+        applyMetrics(state);
       }),
 
-    addImportedPart: (mesh) =>
+    addImportedPart: (mesh, extra) =>
       set((state) => {
-        state.past.push(cloneParts(state.parts));
-        if (state.past.length > 50) state.past.shift();
-        state.future = [];
+        pushHistory(state);
 
         const newPart: PlacedPart = {
           instanceId: uid('imp'),
           partId: 'custom_imported',
-          name: mesh.fileName.replace(/\.(step|stp|stl|3mf)$/i, ''),
+          name: mesh.fileName.replace(/\.(step|stp|stl|3mf|glb)$/i, ''),
           slot: 'custom',
           position: { x: 0, y: mesh.dimensionsM.y / 2 + 0.14, z: 0 },
           rotation: { x: 0, y: 0, z: 0 },
           scale: { x: 1, y: 1, z: 1 },
+          colorOverrideHex: extra?.colorHex,
           customMeshId: mesh.id,
           customDimensionsM: { ...mesh.dimensionsM },
           customMassKg: mesh.estimatedMassKg,
+          customPriceUsd: extra?.priceUsd,
+          printMaterial: extra?.printMaterial,
           detectedHoles: mesh.detectedHoles,
         };
 
         state.parts.push(newPart);
         state.selectedPartId = newPart.instanceId;
         const boreCount = mesh.detectedHoles.filter((h) => h.boreDiameterMm !== undefined).length;
-        state.lastSnapNote = `Imported ${mesh.fileName} (${boreCount} mounting holes auto-detected & cached)`;
-
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+        state.lastSnapNote = `Added ${newPart.name} (${boreCount} holes detected)`;
+        applyMetrics(state);
       }),
 
     selectPart: (instanceId) =>
@@ -359,16 +376,12 @@ export const useCadStore = create<CadState>()(
         state.units = units;
       }),
 
-    updatePartTransform: (instanceId, patch, applySnap = false, recordHistory = true) =>
+    updatePartTransform: (instanceId, patch, applySnap = false, recordHistory = true, coalesceKey) =>
       set((state) => {
         const target = state.parts.find((p) => p.instanceId === instanceId);
-        if (!target) return;
+        if (!target || target.locked) return;
 
-        if (recordHistory) {
-          state.past.push(cloneParts(state.parts));
-          if (state.past.length > 50) state.past.shift();
-          state.future = [];
-        }
+        if (recordHistory) pushHistory(state, coalesceKey);
 
         if (patch.position) {
           if (applySnap && state.magneticSnapEnabled) {
@@ -386,42 +399,72 @@ export const useCadStore = create<CadState>()(
           target.rotation = { ...patch.rotation };
         }
         if (patch.scale) {
-          target.scale = { ...patch.scale };
+          target.scale = {
+            x: Math.max(0.1, Math.min(5, patch.scale.x)),
+            y: Math.max(0.1, Math.min(5, patch.scale.y)),
+            z: Math.max(0.1, Math.min(5, patch.scale.z)),
+          };
         }
 
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+        applyMetrics(state);
+      }),
+
+    updatePartProps: (instanceId, patch, coalesceKey) =>
+      set((state) => {
+        const target = state.parts.find((p) => p.instanceId === instanceId);
+        if (!target) return;
+        pushHistory(state, coalesceKey);
+        if (patch.name !== undefined) target.name = patch.name;
+        if (patch.colorOverrideHex !== undefined) target.colorOverrideHex = patch.colorOverrideHex || undefined;
+        if (patch.customMassKg !== undefined) target.customMassKg = patch.customMassKg;
+        if (patch.customPriceUsd !== undefined) target.customPriceUsd = patch.customPriceUsd;
+        if (patch.hidden !== undefined) target.hidden = patch.hidden;
+        if (patch.locked !== undefined) target.locked = patch.locked;
+        if (patch.slot !== undefined) target.slot = patch.slot;
+        applyMetrics(state);
+      }),
+
+    duplicateSelectedPart: () =>
+      set((state) => {
+        const src = state.parts.find((p) => p.instanceId === state.selectedPartId);
+        if (!src) return;
+        pushHistory(state);
+        const copy: PlacedPart = {
+          ...src,
+          instanceId: uid('dup'),
+          name: `${src.name} Copy`,
+          position: {
+            x: src.position.x + 0.024,
+            y: src.position.y,
+            z: src.position.z + 0.024,
+          },
+          rotation: { ...src.rotation },
+          scale: { ...src.scale },
+          customDimensionsM: src.customDimensionsM ? { ...src.customDimensionsM } : undefined,
+        };
+        state.parts.push(copy);
+        state.selectedPartId = copy.instanceId;
+        state.lastSnapNote = `Duplicated ${src.name}`;
+        applyMetrics(state);
       }),
 
     deleteSelectedPart: () =>
       set((state) => {
         if (!state.selectedPartId) return;
-        state.past.push(cloneParts(state.parts));
-        if (state.past.length > 50) state.past.shift();
-        state.future = [];
+        const target = state.parts.find((p) => p.instanceId === state.selectedPartId);
+        if (target?.locked) return;
+        pushHistory(state);
 
         state.parts = state.parts.filter((p) => p.instanceId !== state.selectedPartId);
         state.selectedPartId = null;
-
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+        applyMetrics(state);
       }),
 
     mirrorSelectedPart: (axis) =>
       set((state) => {
         const src = state.parts.find((p) => p.instanceId === state.selectedPartId);
         if (!src) return;
-        state.past.push(cloneParts(state.parts));
-        if (state.past.length > 50) state.past.shift();
-        state.future = [];
+        pushHistory(state);
 
         const mirrored = mirrorPartAcrossAxis(src, axis);
         const created: PlacedPart = {
@@ -430,23 +473,15 @@ export const useCadStore = create<CadState>()(
         };
         state.parts.push(created);
         state.selectedPartId = created.instanceId;
-        state.lastSnapNote = `Mirrored ${src.name} across ${axis.toUpperCase()} plane`;
-
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+        state.lastSnapNote = `Mirrored ${src.name} across ${axis.toUpperCase()}`;
+        applyMetrics(state);
       }),
 
     insertAdapterBracket: (suggestion) =>
       set((state) => {
         const manifest = PARTS_BY_ID[suggestion.adapterPartId];
         if (!manifest) return;
-        state.past.push(cloneParts(state.parts));
-        if (state.past.length > 50) state.past.shift();
-        state.future = [];
+        pushHistory(state);
 
         const anchor = state.parts.find((p) => p.instanceId === state.selectedPartId);
         const pos = anchor
@@ -466,45 +501,29 @@ export const useCadStore = create<CadState>()(
         state.selectedPartId = adapter.instanceId;
         state.activeCrossoverAlert = null;
         state.lastSnapNote = `Inserted ${manifest.name}`;
-
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+        applyMetrics(state);
       }),
 
     undo: () =>
       set((state) => {
         const prev = state.past.pop();
         if (!prev) return;
+        lastHistoryCoalesceKey = null;
         state.future.push(cloneParts(state.parts));
         state.parts = prev;
         state.selectedPartId = null;
-
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+        applyMetrics(state);
       }),
 
     redo: () =>
       set((state) => {
         const next = state.future.pop();
         if (!next) return;
+        lastHistoryCoalesceKey = null;
         state.past.push(cloneParts(state.parts));
         state.parts = next;
         state.selectedPartId = null;
-
-        const m = recomputeMetrics(state.parts);
-        state.sizing = m.sizing;
-        state.collisions = m.collisions;
-        state.com = m.com;
-        state.bom = m.bom;
-        state.crossovers = m.crossovers;
+        applyMetrics(state);
       }),
   }))
 );

@@ -69,7 +69,8 @@ export function getPartAABB(part: PlacedPart): PartAABB {
  * Checks whether the full assembled robot fits legally within the 18" x 18" x 18" FTC sizing cube.
  */
 export function computeSizingCheck(parts: PlacedPart[]): SizingCheckResult {
-  if (parts.length === 0) {
+  const active = parts.filter((p) => !p.hidden);
+  if (active.length === 0) {
     return {
       widthM: 0,
       heightM: 0,
@@ -92,7 +93,7 @@ export function computeSizingCheck(parts: PlacedPart[]): SizingCheckResult {
   let minZ = Infinity;
   let maxZ = -Infinity;
 
-  for (const part of parts) {
+  for (const part of active) {
     const bb = getPartAABB(part);
     if (bb.minX < minX) minX = bb.minX;
     if (bb.maxX > maxX) maxX = bb.maxX;
@@ -132,11 +133,10 @@ export function computeSizingCheck(parts: PlacedPart[]): SizingCheckResult {
 
 /**
  * Detects substantive physical interpenetrations between placed parts.
- * Uses a clearance margin so flush bolted faces and concentric motor-in-channel mounts
- * do not falsely trigger red collision alerts.
  */
 export function computeCollisions(parts: PlacedPart[]): CollisionPair[] {
-  const boxes = parts.map((p) => ({ part: p, bb: getPartAABB(p) }));
+  const active = parts.filter((p) => !p.hidden);
+  const boxes = active.map((p) => ({ part: p, bb: getPartAABB(p) }));
   const collisions: CollisionPair[] = [];
   const margin = 0.008; // 8mm flush-fastener / flange clearance tolerance
 
@@ -145,7 +145,6 @@ export function computeCollisions(parts: PlacedPart[]): CollisionPair[] {
       const A = boxes[i];
       const B = boxes[j];
 
-      // Allow chassis rails + mounted motors/wheels/crossbars inside same chassis assembly
       if (A.part.slot === 'chassis' && B.part.slot === 'chassis') {
         const ma = PARTS_BY_ID[A.part.partId];
         const mb = PARTS_BY_ID[B.part.partId];
@@ -184,7 +183,7 @@ export function computeCollisions(parts: PlacedPart[]): CollisionPair[] {
 }
 
 /**
- * Computes exact 3D Center of Mass (CoM) weighted by real part masses (kg).
+ * Computes exact 3D Center of Mass (CoM) weighted by verified vendor part masses (kg).
  */
 export function computeCenterOfMass(parts: PlacedPart[]): CenterOfMassResult {
   let totalMass = 0;
@@ -193,8 +192,13 @@ export function computeCenterOfMass(parts: PlacedPart[]): CenterOfMassResult {
   let wz = 0;
 
   for (const part of parts) {
+    if (part.hidden) continue;
     const manifest = PARTS_BY_ID[part.partId];
-    const mass = part.customMassKg ?? manifest?.massKg ?? 0.15;
+    const scaleFactor =
+      part.customMassKg !== undefined
+        ? 1
+        : Math.max(0.1, Math.abs(part.scale.x * part.scale.y * part.scale.z));
+    const mass = (part.customMassKg ?? (manifest?.massKg ?? 0.15) * scaleFactor);
     totalMass += mass;
     wx += part.position.x * mass;
     wy += part.position.y * mass;
@@ -215,7 +219,6 @@ export function computeCenterOfMass(parts: PlacedPart[]): CenterOfMassResult {
   const cy = wy / totalMass;
   const cz = wz / totalMass;
 
-  // Stability score penalizes high CoM (> 0.22m) and off-center lateral balance
   const radialOffset = Math.hypot(cx, cz);
   const heightPenalty = Math.max(0, (cy - 0.10) * 180);
   const offsetPenalty = radialOffset * 220;
@@ -231,16 +234,18 @@ export function computeCenterOfMass(parts: PlacedPart[]): CenterOfMassResult {
 }
 
 /**
- * Generates live aggregated Bill of Materials (BOM) sorted by vendor and subsystem.
+ * Generates live aggregated Bill of Materials (BOM) sorted by vendor and name,
+ * carrying verified official MSRP prices, masses, and source URLs.
  */
 export function computeBom(parts: PlacedPart[]): BomLineItem[] {
   const map = new Map<string, BomLineItem>();
 
   for (const part of parts) {
+    if (part.hidden) continue;
     const manifest = PARTS_BY_ID[part.partId];
     const key = manifest ? manifest.id : `custom_${part.name}`;
     const unitMass = part.customMassKg ?? manifest?.massKg ?? 0.15;
-    const unitPrice = manifest?.priceUsd ?? 0;
+    const unitPrice = part.customPriceUsd ?? manifest?.priceUsd ?? 0;
 
     const existing = map.get(key);
     if (existing) {
@@ -250,7 +255,7 @@ export function computeBom(parts: PlacedPart[]): BomLineItem[] {
     } else {
       map.set(key, {
         partId: part.partId,
-        sku: manifest?.sku ?? 'CUSTOM-CAD',
+        sku: manifest?.sku ?? (part.printMaterial ? `3DP-${part.printMaterial.toUpperCase()}` : 'CUSTOM-CAD'),
         name: manifest?.name ?? part.name,
         vendor: manifest?.vendor ?? 'Community',
         slot: part.slot,
@@ -259,6 +264,8 @@ export function computeBom(parts: PlacedPart[]): BomLineItem[] {
         totalMassKg: unitMass,
         unitPriceUsd: unitPrice,
         totalPriceUsd: unitPrice,
+        sourceUrl: manifest?.sourceUrl,
+        specCitation: manifest?.specCitation ?? (part.printMaterial ? `3D Printed (${part.printMaterial})` : undefined),
       });
     }
   }
@@ -269,7 +276,7 @@ export function computeBom(parts: PlacedPart[]): BomLineItem[] {
 }
 
 export function exportBomCsv(bom: BomLineItem[]): string {
-  const header = 'SKU,Vendor,Part Name,Subsystem,Qty,Unit Mass (kg),Total Mass (kg),Unit Price (USD),Total Price (USD)';
+  const header = 'SKU,Vendor,Part Name,Subsystem,Qty,Unit Mass (kg),Total Mass (kg),Unit Price (USD),Total Price (USD),Source';
   const rows = bom.map((item) =>
     [
       `"${item.sku}"`,
@@ -281,6 +288,7 @@ export function exportBomCsv(bom: BomLineItem[]): string {
       item.totalMassKg.toFixed(3),
       item.unitPriceUsd.toFixed(2),
       item.totalPriceUsd.toFixed(2),
+      `"${(item.specCitation ?? item.sourceUrl ?? '').replace(/"/g, '""')}"`,
     ].join(',')
   );
   return [header, ...rows].join('\n');
@@ -305,10 +313,13 @@ export function mirrorPartAcrossAxis(
       z: part.rotation.z,
     },
     scale: { ...part.scale },
+    colorOverrideHex: part.colorOverrideHex,
     mirrored: !part.mirrored,
     customMeshId: part.customMeshId,
     customDimensionsM: part.customDimensionsM ? { ...part.customDimensionsM } : undefined,
     customMassKg: part.customMassKg,
+    customPriceUsd: part.customPriceUsd,
+    printMaterial: part.printMaterial,
     detectedHoles: part.detectedHoles,
   };
 }

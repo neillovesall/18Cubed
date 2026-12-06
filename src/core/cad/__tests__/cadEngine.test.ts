@@ -95,7 +95,7 @@ describe('CAD Geometry, Sizing, CoM, Collisions & BOM', () => {
     const parts: PlacedPart[] = [
       {
         instanceId: 'm1',
-        partId: 'ftc_battery_12v', // 0.61kg
+        partId: 'ftc_battery_12v', // 0.567kg verified REV-31-1302 spec
         name: 'Batt 1',
         slot: 'electronics',
         position: { x: -0.1, y: 0.1, z: 0 },
@@ -104,7 +104,7 @@ describe('CAD Geometry, Sizing, CoM, Collisions & BOM', () => {
       },
       {
         instanceId: 'm2',
-        partId: 'ftc_battery_12v', // 0.61kg
+        partId: 'ftc_battery_12v', // 0.567kg verified REV-31-1302 spec
         name: 'Batt 2',
         slot: 'electronics',
         position: { x: 0.1, y: 0.1, z: 0 },
@@ -115,7 +115,7 @@ describe('CAD Geometry, Sizing, CoM, Collisions & BOM', () => {
     const com = computeCenterOfMass(parts);
     expect(com.positionM.x).toBeCloseTo(0, 5);
     expect(com.positionM.y).toBeCloseTo(0.1, 5);
-    expect(com.totalMassKg).toBeCloseTo(1.22, 3);
+    expect(com.totalMassKg).toBeCloseTo(1.134, 3);
   });
 
   it('aggregates BOM quantities and exports valid CSV', () => {
@@ -309,5 +309,31 @@ describe('CAD Geometry, Sizing, CoM, Collisions & BOM', () => {
     expect(res.snappedToPartId).toBe('base');
     expect(res.position.x).toBeCloseTo(-0.048, 3);
     expect(res.position.y).toBeCloseTo(0.1, 3);
+  });
+
+  it('coalesces rapid consecutive property/transform edits into a single undo entry and resets color overrides', () => {
+    const store = useCadStore.getState();
+    const target = store.parts[0];
+    const origName = target.name;
+    const pastBefore = store.past.length;
+
+    // Simulate rapid typing into Inspector name field with shared coalesceKey
+    for (const nextName of ['A', 'AB', 'ABC', 'ABCD', 'Custom Rail']) {
+      useCadStore.getState().updatePartProps(target.instanceId, { name: nextName }, `name:${target.instanceId}`);
+    }
+    expect(useCadStore.getState().past.length).toBe(pastBefore + 1);
+    expect(useCadStore.getState().parts.find((p) => p.instanceId === target.instanceId)?.name).toBe('Custom Rail');
+
+    // Single undo restores the original name cleanly
+    useCadStore.getState().undo();
+    expect(useCadStore.getState().parts.find((p) => p.instanceId === target.instanceId)?.name).toBe(origName);
+
+    // Override color then reset back to undefined via empty string
+    useCadStore.getState().updatePartProps(target.instanceId, { colorOverrideHex: '#ff00aa' });
+    expect(useCadStore.getState().parts.find((p) => p.instanceId === target.instanceId)?.colorOverrideHex).toBe('#ff00aa');
+    useCadStore.getState().updatePartProps(target.instanceId, { colorOverrideHex: '' });
+    expect(useCadStore.getState().parts.find((p) => p.instanceId === target.instanceId)?.colorOverrideHex).toBeUndefined();
+    useCadStore.getState().undo();
+    useCadStore.getState().undo();
   });
 });

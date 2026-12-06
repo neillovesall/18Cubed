@@ -3,11 +3,13 @@ import type { HubMode, RealismSettings } from '../types/electronics';
 import type {
   EmulatorCommandPacket,
   EmulatorRunState,
+  JavaCompileReport,
   OpModeFile,
   TelemetryLine,
 } from '../types/java';
 import type {
   GamePieceSnapshot,
+  LimelightCalibration,
   LiveSimFrame,
   MatchPhase,
   ScoreBreakdown,
@@ -15,14 +17,19 @@ import type {
   WorkspaceMode,
 } from '../types/simulation';
 import { DEFAULT_REALISM_SETTINGS } from '../core/physics/hardwareSim';
+import { DEFAULT_LIMELIGHT_CALIBRATION } from '../core/physics/sensors';
+import {
+  PID_MECHANISM_SPECS,
+  type PidGains,
+  type PidMechanismId,
+} from '../core/physics/pidTuner';
 import { SAMPLE_OPMODES } from '../data/sampleOpModes';
-import { TOTAL_MATCH_DURATION_S } from '../data/biobuzzField';
+import { FLOWER_UNLOCK_REMAINING_S, TOTAL_MATCH_DURATION_S } from '../data/biobuzzField';
 import { isSharedArrayBufferAvailable } from '../core/java/sharedBuffer';
 
 /**
  * High-frequency mutable runtime bus shared between 120Hz Rapier3D physics,
- * Three.js useFrame animations, 60fps HTML5 Canvas telemetry charts, and the Java Worker.
- * Keeps React completely out of the 120Hz hot loop so FPS stays locked at 60-120+.
+ * Three.js useFrame animations, HTML5 Canvas telemetry charts, and the Java Worker.
  */
 export const simRuntimeBus = {
   liveFrame: null as LiveSimFrame | null,
@@ -55,12 +62,17 @@ export interface SimUiSnapshot {
   totalCurrentA: number;
   loopTimeMs: number;
   hiveTiltDeg: number;
+  redHiveTiltDeg: number;
+  blueHiveTiltDeg: number;
+  redHiveLoadG: number;
+  blueHiveLoadG: number;
   hiveTipped: 'none' | 'red' | 'blue';
   limelightValid: boolean;
   limelightTagId: number;
   limelightTx: number;
   limelightTy: number;
   limelightTa: number;
+  limelightBotPoseValid: boolean;
   limelightPoseXIn: number;
   limelightPoseYIn: number;
   limelightPoseHdg: number;
@@ -83,22 +95,27 @@ const initialHudSnapshot: SimUiSnapshot = {
   batteryVoltageV: 13.4,
   totalCurrentA: 1.2,
   loopTimeMs: 3.6,
-  hiveTiltDeg: 0,
+  hiveTiltDeg: -30,
+  redHiveTiltDeg: -30,
+  blueHiveTiltDeg: 30,
+  redHiveLoadG: 0,
+  blueHiveLoadG: 0,
   hiveTipped: 'none',
   limelightValid: false,
   limelightTagId: -1,
   limelightTx: 0,
   limelightTy: 0,
   limelightTa: 0,
-  limelightPoseXIn: 25.5,
-  limelightPoseYIn: 25.5,
-  limelightPoseHdg: 0,
+  limelightBotPoseValid: false,
+  limelightPoseXIn: 28,
+  limelightPoseYIn: 28,
+  limelightPoseHdg: 180,
   neuralTarget: 'none',
   neuralTx: 0,
   neuralTy: 0,
-  pinpointXIn: 25.5,
-  pinpointYIn: 25.5,
-  pinpointHdgDeg: 0,
+  pinpointXIn: 28,
+  pinpointYIn: 28,
+  pinpointHdgDeg: 180,
   fps: 60,
 };
 
@@ -106,15 +123,18 @@ export interface SimState {
   workspaceMode: WorkspaceMode;
   hubMode: HubMode;
   realism: RealismSettings;
+  limelightCalibration: LimelightCalibration;
+  pidGains: Record<PidMechanismId, PidGains>;
   fieldCentric: boolean;
   showTrajectory: boolean;
   showLimelightPip: boolean;
   cameraPreset: 'orbit' | 'chase' | 'top';
 
-  // Match state (2:38 BIOBUZZ timer)
+  // Match state (0:30 Auto + 0:08 Transition + 2:00 TeleOp)
   matchPhase: MatchPhase;
   matchTimeRemainingS: number;
   matchRunning: boolean;
+  flowersUnlocked: boolean;
   score: ScoreBreakdown;
 
   // Throttled HUD snapshot (~12Hz)
@@ -126,6 +146,7 @@ export interface SimState {
   activeOpModeId: string;
   emulatorState: EmulatorRunState;
   emulatorError: string | null;
+  compileReport: JavaCompileReport | null;
   telemetryLines: TelemetryLine[];
   sharedBufferSupported: boolean;
   loadedJars: string[];
@@ -134,6 +155,8 @@ export interface SimState {
   setWorkspaceMode: (mode: WorkspaceMode) => void;
   setHubMode: (mode: HubMode) => void;
   updateRealism: (patch: Partial<RealismSettings>) => void;
+  updateLimelightCalibration: (patch: Partial<LimelightCalibration>) => void;
+  updatePidGains: (mech: PidMechanismId, patch: Partial<PidGains>) => void;
   toggleFieldCentric: () => void;
   toggleTrajectory: () => void;
   toggleLimelightPip: () => void;
@@ -150,6 +173,7 @@ export interface SimState {
   updateActiveOpModeCode: (code: string) => void;
   upsertGeneratedOpMode: (name: string, code: string) => void;
   setEmulatorState: (status: EmulatorRunState, error?: string | null) => void;
+  setCompileReport: (report: JavaCompileReport | null) => void;
   setTelemetryLines: (lines: TelemetryLine[]) => void;
   addLoadedJar: (jarLabel: string) => void;
 }
@@ -158,6 +182,13 @@ export const useSimStore = create<SimState>((set) => ({
   workspaceMode: 'cad',
   hubMode: 'rev_standard',
   realism: { ...DEFAULT_REALISM_SETTINGS },
+  limelightCalibration: { ...DEFAULT_LIMELIGHT_CALIBRATION },
+  pidGains: {
+    flywheel: { ...PID_MECHANISM_SPECS.flywheel.defaultGains },
+    turret: { ...PID_MECHANISM_SPECS.turret.defaultGains },
+    slides: { ...PID_MECHANISM_SPECS.slides.defaultGains },
+    heading: { ...PID_MECHANISM_SPECS.heading.defaultGains },
+  },
   fieldCentric: true,
   showTrajectory: true,
   showLimelightPip: true,
@@ -166,17 +197,21 @@ export const useSimStore = create<SimState>((set) => ({
   matchPhase: 'IDLE',
   matchTimeRemainingS: TOTAL_MATCH_DURATION_S,
   matchRunning: false,
+  flowersUnlocked: true,
   score: {
     redPollenFlower: 0,
     redPollenGarden: 0,
     redNectar: 0,
     redHiveTip: 0,
+    redHiveTipsCount: 0,
     redTotal: 0,
     bluePollenFlower: 0,
     bluePollenGarden: 0,
     blueNectar: 0,
     blueHiveTip: 0,
+    blueHiveTipsCount: 0,
     blueTotal: 0,
+    flowersUnlocked: true,
   },
 
   hud: initialHudSnapshot,
@@ -186,6 +221,7 @@ export const useSimStore = create<SimState>((set) => ({
   activeOpModeId: SAMPLE_OPMODES[0].id,
   emulatorState: 'STOPPED',
   emulatorError: null,
+  compileReport: null,
   telemetryLines: [],
   sharedBufferSupported: isSharedArrayBufferAvailable(),
   loadedJars: ['FtcRobotController-10.2.jar (built-in)', 'PedroPathing-3.0.jar (built-in)'],
@@ -194,6 +230,15 @@ export const useSimStore = create<SimState>((set) => ({
   setHubMode: (hubMode) => set({ hubMode }),
   updateRealism: (patch) =>
     set((s) => ({ realism: { ...s.realism, ...patch } })),
+  updateLimelightCalibration: (patch) =>
+    set((s) => ({ limelightCalibration: { ...s.limelightCalibration, ...patch } })),
+  updatePidGains: (mech, patch) =>
+    set((s) => ({
+      pidGains: {
+        ...s.pidGains,
+        [mech]: { ...s.pidGains[mech], ...patch },
+      },
+    })),
   toggleFieldCentric: () => set((s) => ({ fieldCentric: !s.fieldCentric })),
   toggleTrajectory: () => set((s) => ({ showTrajectory: !s.showTrajectory })),
   toggleLimelightPip: () => set((s) => ({ showLimelightPip: !s.showLimelightPip })),
@@ -204,6 +249,7 @@ export const useSimStore = create<SimState>((set) => ({
       matchRunning: true,
       matchPhase: 'AUTO',
       matchTimeRemainingS: TOTAL_MATCH_DURATION_S,
+      flowersUnlocked: false,
     }),
 
   resetMatch: () => {
@@ -213,6 +259,7 @@ export const useSimStore = create<SimState>((set) => ({
       matchRunning: false,
       matchPhase: 'IDLE',
       matchTimeRemainingS: TOTAL_MATCH_DURATION_S,
+      flowersUnlocked: true,
     });
   },
 
@@ -229,6 +276,7 @@ export const useSimStore = create<SimState>((set) => ({
         matchTimeRemainingS: nextTime,
         matchPhase: phase,
         matchRunning: nextTime > 0,
+        flowersUnlocked: phase === 'TELEOP' && nextTime <= FLOWER_UNLOCK_REMAINING_S,
       };
     }),
 
@@ -271,6 +319,7 @@ export const useSimStore = create<SimState>((set) => ({
 
   setEmulatorState: (emulatorState, error = null) =>
     set({ emulatorState, emulatorError: error }),
+  setCompileReport: (compileReport) => set({ compileReport }),
   setTelemetryLines: (telemetryLines) => set({ telemetryLines }),
   addLoadedJar: (jarLabel) =>
     set((s) => ({

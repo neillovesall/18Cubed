@@ -61,10 +61,10 @@ public class TeleOpFieldCentric extends LinearOpMode {
             frontRight.setPower((rotY - rotX - rx) / denominator);
             backRight.setPower((rotY + rotX - rx) / denominator);
 
-            // Auto-aim turret with Limelight 3A AprilTag tx
+            // Auto-aim turret with Limelight 3A AprilTag tx (+tx = target to camera right => +turretPower rotates CW right)
             LLResult result = limelight.getLatestResult();
             if (result != null && result.isValid()) {
-                double turretCmd = -result.getTx() * 0.028;
+                double turretCmd = result.getTx() * 0.032;
                 turret.setPower(Math.max(-0.65, Math.min(0.65, turretCmd)));
             } else {
                 turret.setPower(gamepad2.right_stick_x * 0.5);
@@ -115,7 +115,7 @@ public class AutoBiobuzzPedro extends LinearOpMode {
         Limelight3A ll     = hardwareMap.get(Limelight3A.class, "limelight");
         Follower follower  = new Follower(hardwareMap);
 
-        follower.setStartingPose(new Pose(24.0, 28.0, 0.0));
+        follower.setStartingPose(new Pose(24.0, 28.0, Math.PI));
         telemetry.addData("Auto", "Ready on Red Start Tile");
         telemetry.update();
 
@@ -136,7 +136,7 @@ public class AutoBiobuzzPedro extends LinearOpMode {
             follower.update();
             LLResult res = ll.getLatestResult();
             if (res != null && res.isValid()) {
-                turret.setPower(Math.max(-0.5, Math.min(0.5, -res.getTx() * 0.03)));
+                turret.setPower(Math.max(-0.5, Math.min(0.5, res.getTx() * 0.03)));
             }
             telemetry.addData("Pose X (in)", follower.getPose().getX());
             telemetry.addData("Pose Y (in)", follower.getPose().getY());
@@ -192,7 +192,8 @@ public class TurretLimelightAutoAim extends LinearOpMode {
 
             LLResult res = ll.getLatestResult();
             if (res != null && res.isValid()) {
-                double err = -res.getTx();
+                // +tx means AprilTag is to camera right -> positive turret power turns CW right to center tx -> 0
+                double err = res.getTx();
                 double deriv = (err - lastErr) / dt;
                 double out = kP * err + kD * deriv;
                 turret.setPower(Math.max(-0.7, Math.min(0.7, out)));

@@ -4,9 +4,11 @@ import type { HubMode, RealismSettings } from '../../types/electronics';
 import type {
   GamePieceSnapshot,
   GamePieceType,
+  LimelightCalibration,
   LiveSimFrame,
   RobotControlInput,
   ScoreBreakdown,
+  SingleHiveState,
 } from '../../types/simulation';
 import {
   buildInitialGamePieces,
@@ -19,11 +21,10 @@ import {
   NECTAR_RADIUS_M,
   POLLEN_MASS_KG,
   POLLEN_RADIUS_M,
+  SCORE_FLOWER_BOTTOM_NECTAR,
+  SCORE_FLOWER_ELEMENT,
+  SCORE_GARDEN_ELEMENT,
   SCORE_HIVE_TIP_BONUS,
-  SCORE_NECTAR_FLOWER,
-  SCORE_NECTAR_GARDEN,
-  SCORE_POLLEN_FLOWER,
-  SCORE_POLLEN_GARDEN,
   WALL_HEIGHT_M,
 } from '../../data/biobuzzField';
 import {
@@ -34,9 +35,11 @@ import {
 } from './hardwareSim';
 import {
   computeLimelight3A,
+  DEFAULT_LIMELIGHT_CALIBRATION,
   LimelightLatencyBuffer,
   PinpointOdometrySim,
 } from './sensors';
+import type { PidGains, PidMechanismId } from './pidTuner';
 
 export const PHYSICS_HZ = 120;
 export const PHYSICS_DT = 1 / PHYSICS_HZ;
@@ -51,6 +54,18 @@ interface InternalBall {
   shootCooldownS: number;
 }
 
+interface InternalHive {
+  alliance: 'red' | 'blue';
+  pivotX: number;
+  tiltRad: number;     // -30deg (-0.5236) to +30deg (+0.5236)
+  angularVel: number;
+  upCell: 'north' | 'south';
+  tipCount: number;
+  ballsInUpCell: number;
+  loadGrams: number;
+  tipCooldownS: number;
+}
+
 let rapierInitPromise: Promise<void> | null = null;
 
 export function ensureRapierReady(): Promise<void> {
@@ -62,19 +77,21 @@ export function ensureRapierReady(): Promise<void> {
 
 /**
  * 120Hz Fixed-Timestep BIOBUZZ Rapier3D Physics Engine.
- * Simulates:
- * - Regulation 12ft x 12ft BIOBUZZ field with perimeter walls & elevated Flowers
- * - Dynamic tipping HIVE seesaw on a real Rapier revolute hinge joint (mass/torque physics)
- * - 40 Pollen (71mm, 0.028kg) + 16 Nectar (91mm, 0.068kg) dynamic rigid-body spheres
- * - Robot chassis with real CAD mass, Mecanum roller friction vectors / 6WD Tank / Swerve
- * - Revolute turret, prismatic linear slides, flywheel RPM PID & projectile ballistics
- * - 4-piece intake compression & possession tracking
+ * Matches official FIRST 2026–2027 BIOBUZZ CAD & Competition Manual V1:
+ * - Right-handed Y-up meters world (+X Blue/Right, -X Red/Left, -Z Rear, +Z Audience)
+ * - Exact interior field span (141.35" / ±1.795m) with perimeter walls & 4 Flowers (F1–F4)
+ * - Dual independent bi-stable Alliance HIVE trays (X = ±12.75", Y = 43.95", ±30° snap)
+ *   calibrated to Event Field Setup Guide §12.3 (tips at ~192g: 8 Pollen or 3 Nectar + 3 Pollen)
+ * - 40 Pollen (71.1mm, 24.9g) + 16 Nectar (91.4mm, 41.3g) dynamic rigid bodies
+ * - Right-handed Mecanum / 6WD Tank / Swerve traction kinematics & calibrated Limelight 3A
  */
 export class BiobuzzPhysicsEngine {
   private world!: RAPIER.World;
   private robotBody!: RAPIER.RigidBody;
-  private hiveBeamBody!: RAPIER.RigidBody;
   private balls: InternalBall[] = [];
+
+  private redHive!: InternalHive;
+  private blueHive!: InternalHive;
 
   private driveType: DriveType = 'mecanum';
   private robotMassKg = 11.4;
@@ -84,6 +101,9 @@ export class BiobuzzPhysicsEngine {
   private hasIntake = true;
   private hubMode: HubMode = 'rev_standard';
   private realism: RealismSettings = { ...DEFAULT_REALISM_SETTINGS };
+  private limelightCal: LimelightCalibration = { ...DEFAULT_LIMELIGHT_CALIBRATION };
+  private flowersUnlocked = true;
+  private pidGains?: Record<PidMechanismId, PidGains>;
 
   // Dynamic subsystem states
   private turretYawRad = 0;
@@ -130,12 +150,15 @@ export class BiobuzzPhysicsEngine {
     redPollenGarden: 0,
     redNectar: 0,
     redHiveTip: 0,
+    redHiveTipsCount: 0,
     redTotal: 0,
     bluePollenFlower: 0,
     bluePollenGarden: 0,
     blueNectar: 0,
     blueHiveTip: 0,
+    blueHiveTipsCount: 0,
     blueTotal: 0,
+    flowersUnlocked: true,
   };
 
   private initialized = false;
@@ -150,6 +173,8 @@ export class BiobuzzPhysicsEngine {
     hasIntake?: boolean;
     hubMode?: HubMode;
     realism?: RealismSettings;
+    limelightCal?: LimelightCalibration;
+    pidGains?: Record<PidMechanismId, PidGains>;
   }): Promise<void> {
     await ensureRapierReady();
     if (config) {
@@ -168,6 +193,9 @@ export class BiobuzzPhysicsEngine {
     hasIntake?: boolean;
     hubMode?: HubMode;
     realism?: RealismSettings;
+    limelightCal?: LimelightCalibration;
+    flowersUnlocked?: boolean;
+    pidGains?: Record<PidMechanismId, PidGains>;
   }): void {
     if (config.driveType !== undefined) this.driveType = config.driveType;
     if (config.robotMassKg !== undefined) this.robotMassKg = Math.max(4.5, Math.min(22, config.robotMassKg));
@@ -177,6 +205,9 @@ export class BiobuzzPhysicsEngine {
     if (config.hasIntake !== undefined) this.hasIntake = config.hasIntake;
     if (config.hubMode !== undefined) this.hubMode = config.hubMode;
     if (config.realism !== undefined) this.realism = { ...config.realism };
+    if (config.limelightCal !== undefined) this.limelightCal = { ...config.limelightCal };
+    if (config.flowersUnlocked !== undefined) this.flowersUnlocked = config.flowersUnlocked;
+    if (config.pidGains !== undefined) this.pidGains = config.pidGains;
   }
 
   private buildWorld(): void {
@@ -186,17 +217,17 @@ export class BiobuzzPhysicsEngine {
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     this.world.integrationParameters.dt = PHYSICS_DT;
 
-    // 1. Regulation 12ft x 12ft Foam Carpet Floor
+    // 1. Regulation FTC Foam Carpet Floor
     const floorBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(FIELD_HALF_M + 0.2, 0.05, FIELD_HALF_M + 0.2)
+      RAPIER.ColliderDesc.cuboid(FIELD_HALF_M + 0.25, 0.05, FIELD_HALF_M + 0.25)
         .setTranslation(0, -0.05, 0)
         .setFriction(0.75)
         .setRestitution(0.25),
       floorBody
     );
 
-    // 2. Perimeter Polycarbonate Walls (12 inches tall)
+    // 2. Perimeter Polycarbonate Walls (exact CAD inner face ±70.674 in = ±1.795m)
     const wallT = 0.04;
     const wallSpecs = [
       { x: 0, z: FIELD_HALF_M + wallT / 2, hx: FIELD_HALF_M + wallT, hz: wallT / 2 },
@@ -214,122 +245,85 @@ export class BiobuzzPhysicsEngine {
       );
     }
 
-    // 3. Center HIVE Pivot Pillar (fixed) + Tipping Beam (dynamic on revolute hinge around Z axis)
-    const hiveAnchor = this.world.createRigidBody(
-      RAPIER.RigidBodyDesc.fixed().setTranslation(0, HIVE_SPEC.pivotHeightM, 0)
-    );
-    this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(0.06, HIVE_SPEC.pivotHeightM / 2, 0.14).setTranslation(
-        0,
-        -HIVE_SPEC.pivotHeightM / 2,
-        0
-      ),
-      hiveAnchor
-    );
-
-    this.hiveBeamBody = this.world.createRigidBody(
-      RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(0, HIVE_SPEC.center.y, 0)
-        .setAngularDamping(2.6)
-        .setLinearDamping(0.5)
-    );
-    this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(
-        HIVE_SPEC.beamWidthM / 2,
-        HIVE_SPEC.beamHeightM / 2,
-        HIVE_SPEC.beamDepthM / 2
-      )
-        .setMass(HIVE_SPEC.beamMassKg)
-        .setFriction(0.85)
-        .setRestitution(0.15),
-      this.hiveBeamBody
-    );
-
-    // Side rails on HIVE platform so balls stay on beam and create real tipping torque!
-    const railH = 0.032;
-    this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(HIVE_SPEC.beamWidthM / 2, railH / 2, 0.015)
-        .setTranslation(0, HIVE_SPEC.beamHeightM / 2 + railH / 2, HIVE_SPEC.beamDepthM / 2 - 0.015)
-        .setMass(0.15),
-      this.hiveBeamBody
-    );
-    this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(HIVE_SPEC.beamWidthM / 2, railH / 2, 0.015)
-        .setTranslation(0, HIVE_SPEC.beamHeightM / 2 + railH / 2, -HIVE_SPEC.beamDepthM / 2 + 0.015)
-        .setMass(0.15),
-      this.hiveBeamBody
-    );
-
-    // Revolute hinge joint around Z axis with physical stops (+/- 0.36 rad)
-    const hingeJoint = RAPIER.JointData.revolute(
-      { x: 0, y: 0.03, z: 0 },
-      { x: 0, y: 0, z: 0 },
-      { x: 0, y: 0, z: 1 }
-    );
-    hingeJoint.limitsEnabled = true;
-    hingeJoint.limits = [-HIVE_SPEC.maxTiltRad, HIVE_SPEC.maxTiltRad];
-    const createdHinge = this.world.createImpulseJoint(
-      hingeJoint,
-      hiveAnchor,
-      this.hiveBeamBody,
-      true
-    );
-    createdHinge.setContactsEnabled(false);
-
-    // 4. Elevated FLOWER Target Pedestals (physical posts + cup rim)
-    for (const fl of FLOWER_TARGETS) {
-      // Support pole
+    // 3. Central HIVE A-Frame Feet Colliders (X = ±23.75 in = ±0.603m, spanning Z = ±19.47 in = ±0.495m)
+    // Leaves central tunnel clear beneath the HIVE trays (lowest rib sits at 30.65 in high!).
+    const footX = 23.74 * 0.0254;
+    const footHalfZ = 19.47 * 0.0254;
+    for (const side of [-1, 1]) {
       this.world.createCollider(
-        RAPIER.ColliderDesc.cylinder(fl.y / 2, 0.038)
-          .setTranslation(fl.x, fl.y / 2, fl.z)
-          .setFriction(0.4),
+        RAPIER.ColliderDesc.cuboid(0.028, 0.028, footHalfZ)
+          .setTranslation(side * footX, 0.028, 0)
+          .setFriction(0.45),
         floorBody
       );
-      // Cup floor disc slightly below rim so scored balls settle cleanly inside Flower cup
-      this.world.createCollider(
-        RAPIER.ColliderDesc.cylinder(0.015, fl.rimRadiusM * 0.92)
-          .setTranslation(fl.x, fl.y - 0.08, fl.z)
-          .setRestitution(0.15)
-          .setFriction(0.7),
-        floorBody
-      );
-      // 8-segment octagonal rim ring around Flower basket
-      const segs = 8;
-      for (let s = 0; s < segs; s++) {
-        const ang = (s / segs) * Math.PI * 2;
-        const rx = fl.x + Math.cos(ang) * fl.rimRadiusM;
-        const rz = fl.z + Math.sin(ang) * fl.rimRadiusM;
-        const qy = Math.sin(-ang / 2);
-        const qw = Math.cos(-ang / 2);
+      // A-Frame upright posts at front & rear ends of foot bar
+      for (const zSign of [-1, 1]) {
         this.world.createCollider(
-          RAPIER.ColliderDesc.cuboid(0.014, 0.05, fl.rimRadiusM * 0.44)
-            .setTranslation(rx, fl.y - 0.03, rz)
-            .setRotation({ x: 0, y: qy, z: 0, w: qw })
-            .setRestitution(0.28),
+          RAPIER.ColliderDesc.cuboid(0.022, 0.56, 0.022)
+            .setTranslation(side * footX, 0.56, zSign * (footHalfZ - 0.03))
+            .setFriction(0.4),
           floorBody
         );
       }
     }
 
-    // 5. Robot Chassis Rigid Body (starts on Red Starting Tile facing North +Z)
+    // Dual Bi-Stable Alliance HIVE States (Red starts South-up -30°, Blue starts North-up +30°)
+    this.redHive = {
+      alliance: 'red',
+      pivotX: -HIVE_SPEC.pivotXOffsetM,
+      tiltRad: -HIVE_SPEC.restTiltRad,
+      angularVel: 0,
+      upCell: 'south',
+      tipCount: 0,
+      ballsInUpCell: 0,
+      loadGrams: 0,
+      tipCooldownS: 0,
+    };
+    this.blueHive = {
+      alliance: 'blue',
+      pivotX: HIVE_SPEC.pivotXOffsetM,
+      tiltRad: HIVE_SPEC.restTiltRad,
+      angularVel: 0,
+      upCell: 'north',
+      tipCount: 0,
+      ballsInUpCell: 0,
+      loadGrams: 0,
+      tipCooldownS: 0,
+    };
+
+    // 4. Four Official BIOBUZZ FLOWERS (F1–F4 around perimeter walls)
+    // Use low base pedestal collider so robot chassis cannot clip through base while
+    // allowing balls to drop cleanly into the open Flower mouth (5.25"..21.40" high)!
+    for (const fl of FLOWER_TARGETS) {
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cylinder(0.055, 0.055)
+          .setTranslation(fl.x, 0.055, fl.z)
+          .setFriction(0.45),
+        floorBody
+      );
+    }
+
+    // 5. Robot Chassis Rigid Body (starts on Red Side facing Rear -Z, yaw = Math.PI)
+    // At yaw = Math.PI: fwd = (0, 0, -1) toward Rear, right = (+1, 0, 0) toward Blue!
     this.robotBody = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(-1.18, 0.12, -1.18)
+        .setTranslation(-1.12, 0.12, 1.12)
+        .setRotation({ x: 0, y: 1, z: 0, w: 0 }) // yaw = Math.PI
         .setLinearDamping(1.2)
         .setAngularDamping(2.8)
-        .lockRotations() // Enable yaw-only rotation via enabledRotations
+        .lockRotations()
     );
     this.robotBody.setEnabledRotations(false, true, false, true);
 
     this.world.createCollider(
       RAPIER.ColliderDesc.cuboid(0.205, 0.115, 0.215)
         .setMass(this.robotMassKg)
-        .setFriction(0.18) // Controlled explicitly by Mecanum/Tank/Swerve tire traction model
+        .setFriction(0.18)
         .setRestitution(0.12),
       this.robotBody
     );
 
-    // 6. Spawn 40 Pollen (71mm) + 16 Nectar (91mm) Game Pieces
+    // 6. Spawn 40 Pollen (24.9g) + 16 Nectar (41.3g) Game Pieces
     this.balls = [];
     const spawns = buildInitialGamePieces();
     for (const sp of spawns) {
@@ -346,7 +340,7 @@ export class BiobuzzPhysicsEngine {
       const collider = this.world.createCollider(
         RAPIER.ColliderDesc.ball(radius)
           .setMass(mass)
-          .setRestitution(isPollen ? 0.56 : 0.42)
+          .setRestitution(isPollen ? 0.54 : 0.44)
           .setFriction(0.55),
         body
       );
@@ -376,13 +370,13 @@ export class BiobuzzPhysicsEngine {
     this.batteryVoltageV = this.realism.nominalBatteryV;
     this.totalCurrentA = 1.2;
     this.limelightBuffer.reset();
-    this.pinpoint.reset(-1.18, -1.18, 0);
+    this.pinpoint.reset(-1.12, 1.12, Math.PI);
     for (const k of Object.keys(this.motorTicks)) {
       this.motorTicks[k] = 0;
       this.motorVelTps[k] = 0;
     }
 
-    // Preload 2 Pollen pieces inside robot for immediate shooting test (realistic FTC preload!)
+    // Preload 2 Pollen pieces inside robot for immediate HIVE shooting test
     this.preloadPiecesIntoRobot(2);
   }
 
@@ -416,9 +410,6 @@ export class BiobuzzPhysicsEngine {
     this.pinpoint.reset(worldX, worldZ, yawRad);
   }
 
-  /**
-   * Advances simulation with fixed 120Hz substeps for deterministic physics stability.
-   */
   step(frameDtSeconds: number, control: RobotControlInput): void {
     if (!this.initialized) return;
     const clampedDt = Math.min(0.05, Math.max(0, frameDtSeconds));
@@ -432,15 +423,12 @@ export class BiobuzzPhysicsEngine {
     }
   }
 
-  /**
-   * Single 120Hz physics tick. Exported cleanly for deterministic unit tests as well.
-   */
   stepFixed(dt: number, control: RobotControlInput): void {
     if (!this.initialized) return;
     this.simTimeS += dt;
     if (this.fireCooldownS > 0) this.fireCooldownS -= dt;
 
-    // Current robot pose & velocity
+    // Current robot pose & velocity (true right-handed Y-up basis!)
     const pos = this.robotBody.translation();
     const rot = this.robotBody.rotation();
     const yaw = Math.atan2(2 * (rot.w * rot.y + rot.x * rot.z), 1 - 2 * (rot.y * rot.y + rot.z * rot.z));
@@ -449,64 +437,58 @@ export class BiobuzzPhysicsEngine {
 
     const fwdX = Math.sin(yaw);
     const fwdZ = Math.cos(yaw);
-    const rightX = Math.cos(yaw);
-    const rightZ = -Math.sin(yaw);
+    // Exact right-handed RIGHT vector = fwd × (0, 1, 0) = (-cos(yaw), 0, sin(yaw))
+    const rightX = -Math.cos(yaw);
+    const rightZ = Math.sin(yaw);
 
-    // Local robot frame velocities
     const localFwdVel = linvel.x * fwdX + linvel.z * fwdZ;
     const localStrafeVel = linvel.x * rightX + linvel.z * rightZ;
 
-    // Convert field-centric input to robot-local commands
+    // Convert field-centric input (Audience view: W -> -Z Rear, D -> +X Blue Right) to robot-local commands
     let cmdFwd = control.forward;
     let cmdStrafe = control.strafe;
     const cmdTurn = control.turn;
 
     if (control.fieldCentric) {
-      const cosY = Math.cos(-yaw);
-      const sinY = Math.sin(-yaw);
-      const rf = cmdFwd * cosY - cmdStrafe * sinY;
-      const rs = cmdFwd * sinY + cmdStrafe * cosY;
-      cmdFwd = rf;
-      cmdStrafe = rs;
+      const worldDesX = control.strafe;
+      const worldDesZ = -control.forward;
+      cmdFwd = worldDesX * fwdX + worldDesZ * fwdZ;
+      cmdStrafe = worldDesX * rightX + worldDesZ * rightZ;
     }
 
-    // Tank 6WD cannot strafe sideways
     if (this.driveType === 'tank_6wd') {
       cmdStrafe = 0;
     }
 
-    // Wheel power kinematics (Mecanum / Tank / Swerve)
+    // Wheel power kinematics
     const denom = Math.max(1, Math.abs(cmdFwd) + Math.abs(cmdStrafe) + Math.abs(cmdTurn));
     const pFL = (cmdFwd + cmdStrafe + cmdTurn) / denom;
     const pFR = (cmdFwd - cmdStrafe - cmdTurn) / denom;
     const pBL = (cmdFwd - cmdStrafe + cmdTurn) / denom;
     const pBR = (cmdFwd + cmdStrafe - cmdTurn) / denom;
 
-    // Solve real DC motor dynamics & current draw under bus voltage
     const driveMotorSpecId = this.driveType === 'swerve' ? 'swyft_drive' : 'gobilda_312';
-    const wheelRadiusM = 0.048; // 96mm wheel
+    const wheelRadiusM = 0.050; // 100mm goBILDA 3606 Mecanum
     const wheelRpmFromVel = (v: number) => (v / (2 * Math.PI * wheelRadiusM)) * 60;
     const mFL = solveMotorDynamics(driveMotorSpecId, pFL, wheelRpmFromVel(localFwdVel + localStrafeVel), this.batteryVoltageV);
     const mFR = solveMotorDynamics(driveMotorSpecId, pFR, wheelRpmFromVel(localFwdVel - localStrafeVel), this.batteryVoltageV);
     const mBL = solveMotorDynamics(driveMotorSpecId, pBL, wheelRpmFromVel(localFwdVel - localStrafeVel), this.batteryVoltageV);
     const mBR = solveMotorDynamics(driveMotorSpecId, pBR, wheelRpmFromVel(localFwdVel + localStrafeVel), this.batteryVoltageV);
 
-    // Realistic FTC Drivetrain Speed & Mecanum Roller Friction Vectors
     const voltageScale = this.batteryVoltageV / 12.6;
-    const maxForwardMps = (this.driveType === 'swerve' ? 2.55 : this.driveType === 'tank_6wd' ? 2.35 : 2.15) * voltageScale;
-    // Mecanum 45-deg rollers lose ~18% lateral efficiency vs forward speed
-    const maxStrafeMps = (this.driveType === 'swerve' ? 2.55 : this.driveType === 'mecanum' ? 1.72 : 0.0) * voltageScale;
+    const maxForwardMps = (this.driveType === 'swerve' ? 2.6 : this.driveType === 'tank_6wd' ? 2.38 : 2.18) * voltageScale;
+    const maxStrafeMps = (this.driveType === 'swerve' ? 2.6 : this.driveType === 'mecanum' ? 1.75 : 0.0) * voltageScale;
     const maxOmegaRad = (this.driveType === 'swerve' ? 5.8 : 4.9) * voltageScale;
 
     const targetLocalFwd = cmdFwd * maxForwardMps;
     const targetLocalStrafe = cmdStrafe * maxStrafeMps;
+    // turn > 0 = E (CW right -> negative yaw in right-handed Y-up)
     const targetOmega = -cmdTurn * maxOmegaRad;
 
-    // Apply traction forces respecting tire grip limits (higher lateral friction on 6WD tank)
     const fwdGain = this.robotMassKg * 9.5;
-    const strafeGain = this.driveType === 'tank_6wd' ? this.robotMassKg * 14.0 : this.robotMassKg * 7.4;
-    const forceFwd = Math.max(-75, Math.min(75, (targetLocalFwd - localFwdVel) * fwdGain));
-    const forceStrafe = Math.max(-68, Math.min(68, (targetLocalStrafe - localStrafeVel) * strafeGain));
+    const strafeGain = this.driveType === 'tank_6wd' ? this.robotMassKg * 14.0 : this.robotMassKg * 7.6;
+    const forceFwd = Math.max(-78, Math.min(78, (targetLocalFwd - localFwdVel) * fwdGain));
+    const forceStrafe = Math.max(-70, Math.min(70, (targetLocalStrafe - localStrafeVel) * strafeGain));
 
     const worldFx = fwdX * forceFwd + rightX * forceStrafe;
     const worldFz = fwdZ * forceFwd + rightZ * forceStrafe;
@@ -515,7 +497,7 @@ export class BiobuzzPhysicsEngine {
     const torqueY = (targetOmega - angvel.y) * (this.robotMassKg * 0.42);
     this.robotBody.applyTorqueImpulse({ x: 0, y: torqueY * dt, z: 0 }, true);
 
-    // Update wheel encoders & visual spin
+    // Update wheel encoders
     const wheelCmds = [pFL, pFR, pBL, pBR];
     const wheelNames = ['frontLeft', 'frontRight', 'backLeft', 'backRight'];
     for (let i = 0; i < 4; i++) {
@@ -526,18 +508,22 @@ export class BiobuzzPhysicsEngine {
       this.motorTicks[wheelNames[i]] += tps * dt;
     }
 
-    // Turret revolute joint simulation (+/- 155 deg physical cable limit)
+    // Turret revolute joint simulation (+/- 155 deg), responsive to live PidTunerPanel gains!
     let turretCurrent = 0;
     if (this.hasTurret) {
+      const tP = this.pidGains ? Math.max(0.5, this.pidGains.turret.kP * 115) : 3.8;
+      const tD = this.pidGains ? Math.max(0.04, this.pidGains.turret.kD * 45) : 0.22;
       let turretCmd = control.turretPower;
       if (control.turretTargetRad !== undefined && control.turretTargetRad !== null) {
         const err = control.turretTargetRad - this.turretYawRad;
-        turretCmd = Math.max(-1, Math.min(1, err * 3.8 - this.turretVelRad * 0.22));
+        turretCmd = Math.max(-1, Math.min(1, err * tP - this.turretVelRad * tD));
       }
       const mTurret = solveMotorDynamics('gobilda_435', turretCmd, (this.turretVelRad * 60) / (2 * Math.PI), this.batteryVoltageV);
       turretCurrent = mTurret.currentA;
-      const targetTurretVel = turretCmd * 4.8 * voltageScale;
-      this.turretVelRad += (targetTurretVel - this.turretVelRad) * Math.min(1, dt * 16);
+      // Positive turretPower (L key = aim right) rotates CW (-yaw), negative (J = aim left) rotates CCW (+yaw)
+      const targetTurretVel = -turretCmd * 4.8 * voltageScale;
+      const turretResponseHz = this.pidGains ? Math.max(6, Math.min(28, 10 + this.pidGains.turret.kP * 200)) : 16;
+      this.turretVelRad += (targetTurretVel - this.turretVelRad) * Math.min(1, dt * turretResponseHz);
       this.turretYawRad = Math.max(-2.7, Math.min(2.7, this.turretYawRad + this.turretVelRad * dt));
       const tTps = (this.turretVelRad / (2 * Math.PI)) * 384.5 * 4;
       this.motorVelTps.turret = tTps;
@@ -553,23 +539,26 @@ export class BiobuzzPhysicsEngine {
       const mSlides = solveMotorDynamics('gobilda_435', control.slidesPower, (this.slideVelMps * 60) / 0.12, this.batteryVoltageV);
       slidesCurrent = mSlides.currentA;
       const targetSlideVel = control.slidesPower * 1.15 * voltageScale;
-      this.slideVelMps += (targetSlideVel - this.slideVelMps) * Math.min(1, dt * 14);
+      const slideResponseHz = this.pidGains ? Math.max(6, Math.min(24, 8 + this.pidGains.slides.kP * 40)) : 14;
+      this.slideVelMps += (targetSlideVel - this.slideVelMps) * Math.min(1, dt * slideResponseHz);
       this.slideHeightM = Math.max(0, Math.min(0.85, this.slideHeightM + this.slideVelMps * dt));
       const sTps = (this.slideVelMps / 0.12) * 384.5;
       this.motorVelTps.slides = sTps;
       this.motorTicks.slides += sTps * dt;
     }
 
-    // Flywheel RPM PID + Voltage-aware spin-up dynamics
+    // Flywheel RPM PIDF + Voltage-aware spin-up (responds live to PidTunerPanel kP/kF!)
     let flywheelCurrent = 0;
     if (this.hasShooter) {
       this.flywheelTargetRpm = Math.max(0, Math.min(5800, control.flywheelTargetRpm));
       const rpmErr = this.flywheelTargetRpm - this.flywheelRpm;
-      const fwCmd = this.flywheelTargetRpm > 50 ? Math.max(0, Math.min(1, rpmErr * 0.0018 + this.flywheelTargetRpm / 5800)) : 0;
+      const fwKp = this.pidGains ? Math.max(0.0004, this.pidGains.flywheel.kP * 0.15) : 0.0018;
+      const fwKfScale = this.pidGains ? Math.max(0.5, Math.min(1.35, this.pidGains.flywheel.kF / 13.4)) : 1.0;
+      const fwCmd = this.flywheelTargetRpm > 50 ? Math.max(0, Math.min(1, rpmErr * fwKp + (this.flywheelTargetRpm / 5800) * fwKfScale)) : 0;
       const mFw = solveMotorDynamics('gobilda_6000', fwCmd, this.flywheelRpm, this.batteryVoltageV);
       flywheelCurrent = mFw.currentA;
 
-      const accelRpmPerS = this.flywheelTargetRpm > 50 ? 4800 * voltageScale : -1400;
+      const accelRpmPerS = this.flywheelTargetRpm > 50 ? 4900 * Math.max(0.55, Math.min(1.35, fwCmd * 1.2)) * voltageScale : -1400;
       if (this.flywheelRpm < this.flywheelTargetRpm) {
         this.flywheelRpm = Math.min(this.flywheelTargetRpm, this.flywheelRpm + accelRpmPerS * dt);
       } else {
@@ -589,7 +578,6 @@ export class BiobuzzPhysicsEngine {
       this.motorTicks.intake += 1800 * dt;
 
       if (this.heldBallIds.length < MAX_POSSESSION_PIECES) {
-        // Front intake zone sits ~0.27m in front of robot center
         const intakeX = pos.x + fwdX * 0.27;
         const intakeZ = pos.z + fwdZ * 0.27;
         for (const ball of this.balls) {
@@ -597,7 +585,7 @@ export class BiobuzzPhysicsEngine {
           const bp = ball.body.translation();
           if (bp.y > 0.22) continue;
           const d = Math.hypot(bp.x - intakeX, bp.z - intakeZ);
-          if (d < 0.21) {
+          if (d < 0.22) {
             this.captureBall(ball);
             if (this.heldBallIds.length >= MAX_POSSESSION_PIECES) break;
           }
@@ -607,7 +595,7 @@ export class BiobuzzPhysicsEngine {
       this.motorVelTps.intake = 0;
     }
 
-    // Fire projectile when requested and flywheel has spun up to >= 88% of target RPM
+    // Fire projectile when flywheel >= 88% of target RPM
     const minReadyRpm = Math.max(1800, this.flywheelTargetRpm * 0.88);
     if (
       this.hasShooter &&
@@ -632,14 +620,17 @@ export class BiobuzzPhysicsEngine {
       });
     }
 
-    // Update cooldowns on freshly shot balls
     for (const ball of this.balls) {
       if (ball.shootCooldownS > 0) {
         ball.shootCooldownS = Math.max(0, ball.shootCooldownS - dt);
       }
     }
 
-    // Update battery sag from total motor currents
+    // Step dual bi-stable Alliance HIVE physics (calibrated to Event Field Setup Guide §12.3!)
+    this.stepBiStableHive(this.redHive, dt);
+    this.stepBiStableHive(this.blueHive, dt);
+
+    // Battery sag from total motor currents
     this.motorCurrentA = {
       frontLeft: mFL.currentA,
       frontRight: mFR.currentA,
@@ -670,7 +661,7 @@ export class BiobuzzPhysicsEngine {
     // Step Rapier3D physics world!
     this.world.step();
 
-    // Update Pinpoint Odometry & BIOBUZZ scoring zones
+    // Update Pinpoint Odometry & BIOBUZZ scoring
     const updatedPos = this.robotBody.translation();
     const updatedVel = this.robotBody.linvel();
     const updatedAng = this.robotBody.angvel();
@@ -686,6 +677,77 @@ export class BiobuzzPhysicsEngine {
     );
 
     this.evaluateScoring();
+  }
+
+  /**
+   * Simulates the bi-stable pivoting BIOBUZZ HIVE tray (±30° hard stops).
+   * CoM sits above pivot (0.063m per caryden/ftc-biobuzz-sim calibration), creating an
+   * inverted-pendulum bi-stable holding torque until loaded >= ~192g (8 Pollen or 3 Nectar + 3 Pollen),
+   * at which point the tray snaps cleanly to the opposite 30° stop, dumps balls onto the tiles,
+   * and awards +20 HIVE TIP points!
+   */
+  private stepBiStableHive(hive: InternalHive, dt: number): void {
+    if (hive.tipCooldownS > 0) hive.tipCooldownS = Math.max(0, hive.tipCooldownS - dt);
+
+    const rest = HIVE_SPEC.restTiltRad;
+    // Detect freshly launched balls entering the upward-facing cell opening (Y: 1.28m..1.72m)
+    const upCellZ = hive.upCell === 'south' ? HIVE_SPEC.armLengthM * Math.cos(rest) : -HIVE_SPEC.armLengthM * Math.cos(rest);
+    const upCellY = HIVE_SPEC.pivotHeightM + HIVE_SPEC.armLengthM * Math.sin(rest) + 0.10;
+
+    for (const ball of this.balls) {
+      if (ball.heldByRobot || ball.shootCooldownS > 0.35) continue;
+      const bp = ball.body.translation();
+      const bv = ball.body.linvel();
+      if (
+        Math.abs(bp.x - hive.pivotX) < HIVE_SPEC.cellWidthM * 0.56 &&
+        Math.abs(bp.z - upCellZ) < HIVE_SPEC.cellDepthM * 0.72 &&
+        Math.abs(bp.y - upCellY) < 0.24 &&
+        bv.y < 1.2
+      ) {
+        // Ball entered upward-facing HIVE cell! Add its mass to the tipping load & bounce it out cleanly
+        const massG = ball.type === 'pollen' ? POLLEN_MASS_KG * 1000 : NECTAR_MASS_KG * 1000;
+        hive.ballsInUpCell += 1;
+        hive.loadGrams += massG;
+        ball.shootCooldownS = 1.6;
+        // Redirect ball softly down the chute below the HIVE
+        ball.body.setLinvel({ x: (Math.random() - 0.5) * 0.6, y: -0.8, z: hive.upCell === 'south' ? 0.9 : -0.9 }, true);
+      }
+    }
+
+    // Bi-stable holding moment vs tipping moment from loaded cell
+    const overThreshold = hive.loadGrams >= HIVE_SPEC.tipMassThresholdGrams;
+    const targetSign = hive.upCell === 'south' ? -1 : 1; // -30° = south-up, +30° = north-up
+    const desiredSign = overThreshold ? -targetSign : targetSign;
+
+    // Bi-stable inverted pendulum spring torque + Blumotion 970A damper damping
+    const torque =
+      (overThreshold ? desiredSign * 14.5 : Math.sin(hive.tiltRad) * 9.2) -
+      hive.angularVel * 2.8;
+    hive.angularVel += torque * dt;
+    hive.tiltRad += hive.angularVel * dt;
+
+    // Hard mechanical stops at -30° and +30°
+    if (hive.tiltRad < -rest) {
+      hive.tiltRad = -rest;
+      hive.angularVel = 0;
+      if (hive.upCell === 'north' && hive.tipCooldownS <= 0) {
+        hive.upCell = 'south';
+        hive.tipCount += 1;
+        hive.ballsInUpCell = 0;
+        hive.loadGrams = 0;
+        hive.tipCooldownS = 0.6;
+      }
+    } else if (hive.tiltRad > rest) {
+      hive.tiltRad = rest;
+      hive.angularVel = 0;
+      if (hive.upCell === 'south' && hive.tipCooldownS <= 0) {
+        hive.upCell = 'north';
+        hive.tipCount += 1;
+        hive.ballsInUpCell = 0;
+        hive.loadGrams = 0;
+        hive.tipCooldownS = 0.6;
+      }
+    }
   }
 
   private launchHeldPiece(
@@ -705,22 +767,22 @@ export class BiobuzzPhysicsEngine {
     const dirX = Math.sin(shootYaw);
     const dirZ = Math.cos(shootYaw);
 
-    // Launch speed proportional to flywheel surface speed (at 3800 RPM -> ~5.6 m/s)
-    const exitSpeed = Math.max(3.2, Math.min(7.8, (this.flywheelRpm / 3800) * 5.65));
-    const launchElevRad = 0.86; // ~49.2 deg optimal BIOBUZZ Flower arc
+    // High-arc launch velocity tuned to clear BIOBUZZ's 53.4"–65.5" elevated HIVE mouth!
+    const exitSpeed = Math.max(4.2, Math.min(8.6, (this.flywheelRpm / 3950) * 6.85));
+    const launchElevRad = 0.98; // ~56.2° steep descending arc into HIVE cell
 
     const vx = dirX * exitSpeed * Math.cos(launchElevRad) + robotVx * 0.45;
     const vy = exitSpeed * Math.sin(launchElevRad);
     const vz = dirZ * exitSpeed * Math.cos(launchElevRad) + robotVz * 0.45;
 
     ball.heldByRobot = false;
-    ball.shootCooldownS = 0.45;
+    ball.shootCooldownS = 0.42;
     ball.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
     ball.collider.setSensor(false);
     ball.body.setTranslation(
       {
         x: rx + dirX * 0.16,
-        y: ry + 0.30,
+        y: ry + 0.32,
         z: rz + dirZ * 0.16,
       },
       true
@@ -728,15 +790,11 @@ export class BiobuzzPhysicsEngine {
     ball.body.setLinvel({ x: vx, y: vy, z: vz }, true);
     ball.body.setAngvel({ x: -dirZ * 18, y: 0, z: dirX * 18 }, true);
 
-    // Realistic flywheel RPM drop on ball compression launch!
-    this.flywheelRpm = Math.max(1100, this.flywheelRpm - (ball.type === 'pollen' ? 320 : 540));
+    this.flywheelRpm = Math.max(1200, this.flywheelRpm - (ball.type === 'pollen' ? 280 : 480));
     this.fireCooldownS = 0.24;
   }
 
-  /**
-   * Computes ballistic trajectory preview arc points from shooter exit nozzle.
-   */
-  computeTrajectoryPreview(steps = 18): [number, number, number][] {
+  computeTrajectoryPreview(steps = 20): [number, number, number][] {
     if (!this.initialized || !this.hasShooter) return [];
     const pos = this.robotBody.translation();
     const rot = this.robotBody.rotation();
@@ -745,16 +803,16 @@ export class BiobuzzPhysicsEngine {
     const shootYaw = yaw + this.turretYawRad;
     const dirX = Math.sin(shootYaw);
     const dirZ = Math.cos(shootYaw);
-    // Preview at actual firing RPM when spinning up/firing, or nominal 3950 RPM launch speed at idle
+
     const previewRpm =
       this.flywheelTargetRpm >= 2200
         ? Math.max(this.flywheelRpm, this.flywheelTargetRpm * 0.92)
         : 3950;
-    const exitSpeed = Math.max(3.2, Math.min(7.8, (previewRpm / 3800) * 5.65));
-    const elev = 0.86;
+    const exitSpeed = Math.max(4.2, Math.min(8.6, (previewRpm / 3950) * 6.85));
+    const elev = 0.98;
 
     const x0 = pos.x + dirX * 0.16;
-    const y0 = pos.y + 0.30;
+    const y0 = pos.y + 0.32;
     const z0 = pos.z + dirZ * 0.16;
     const vx = dirX * exitSpeed * Math.cos(elev) + vel.x * 0.45;
     const vy = exitSpeed * Math.sin(elev);
@@ -786,76 +844,80 @@ export class BiobuzzPhysicsEngine {
       const p = ball.body.translation();
       let zone: GamePieceSnapshot['scoredZone'] = 'none';
 
-      // Check elevated Flowers
-      for (const fl of FLOWER_TARGETS) {
-        const d = Math.hypot(p.x - fl.x, p.z - fl.z);
-        if (d < fl.rimRadiusM * 0.92 && p.y > fl.y - 0.14 && p.y < fl.y + 0.15) {
-          zone = fl.id;
-          if (fl.alliance === 'red') {
-            if (ball.type === 'pollen') redPollenFlower += SCORE_POLLEN_FLOWER;
-            else if (ball.type === 'nectar_red') redNectar += SCORE_NECTAR_FLOWER;
-          } else {
-            if (ball.type === 'pollen') bluePollenFlower += SCORE_POLLEN_FLOWER;
-            else if (ball.type === 'nectar_blue') blueNectar += SCORE_NECTAR_FLOWER;
-          }
-          break;
-        }
-      }
-
-      // Check floor Gardens
-      if (zone === 'none' && p.y < 0.18) {
-        for (const gz of GARDEN_ZONES) {
-          if (p.x >= gz.minX && p.x <= gz.maxX && p.z >= gz.minZ && p.z <= gz.maxZ) {
-            zone = gz.id;
-            if (gz.alliance === 'red') {
-              if (ball.type === 'pollen') redPollenGarden += SCORE_POLLEN_GARDEN;
-              else if (ball.type === 'nectar_red') redNectar += SCORE_NECTAR_GARDEN;
+      // Check 4 Official FLOWERS (F1–F4 scoring volume between mid ring & top ring)
+      // Respects G410 / §10.5.2: Flower ownership & full Flower scoring unlock at 1:00 remaining in TeleOp (always unlocked in free-play IDLE)
+      if (this.flowersUnlocked) {
+        for (const fl of FLOWER_TARGETS) {
+          const d = Math.hypot(p.x - fl.x, p.z - fl.z);
+          if (d < fl.rimRadiusM && p.y >= fl.midY && p.y <= fl.y + 0.12) {
+            zone = fl.id;
+            if (fl.alliance === 'red') {
+              if (ball.type === 'pollen') redPollenFlower += SCORE_FLOWER_ELEMENT;
+              else if (ball.type === 'nectar_red') redNectar += SCORE_FLOWER_BOTTOM_NECTAR;
             } else {
-              if (ball.type === 'pollen') bluePollenGarden += SCORE_POLLEN_GARDEN;
-              else if (ball.type === 'nectar_blue') blueNectar += SCORE_NECTAR_GARDEN;
+              if (ball.type === 'pollen') bluePollenFlower += SCORE_FLOWER_ELEMENT;
+              else if (ball.type === 'nectar_blue') blueNectar += SCORE_FLOWER_BOTTOM_NECTAR;
             }
             break;
           }
         }
       }
 
-      // Check HIVE surface
-      if (zone === 'none' && Math.abs(p.x) < HIVE_SPEC.beamWidthM / 2 && Math.abs(p.z) < HIVE_SPEC.beamDepthM / 2 && p.y > 0.2) {
-        zone = 'hive';
+      // Check Floor GARDENS (1 pt per element per BIOBUZZ Table 10-2)
+      if (zone === 'none' && p.y < 0.14) {
+        for (const gz of GARDEN_ZONES) {
+          if (p.x >= gz.minX && p.x <= gz.maxX && p.z >= gz.minZ && p.z <= gz.maxZ) {
+            zone = gz.id;
+            if (gz.alliance === 'red') {
+              if (ball.type === 'pollen') redPollenGarden += SCORE_GARDEN_ELEMENT;
+              else redNectar += SCORE_GARDEN_ELEMENT;
+            } else {
+              if (ball.type === 'pollen') bluePollenGarden += SCORE_GARDEN_ELEMENT;
+              else blueNectar += SCORE_GARDEN_ELEMENT;
+            }
+            break;
+          }
+        }
       }
 
       ball.scoredZone = zone;
     }
 
-    const hiveTilt = this.getHiveTiltRad();
-    const redHiveTip = hiveTilt >= HIVE_SPEC.tipThresholdRad ? SCORE_HIVE_TIP_BONUS : 0;
-    const blueHiveTip = hiveTilt <= -HIVE_SPEC.tipThresholdRad ? SCORE_HIVE_TIP_BONUS : 0;
+    const redHiveTip = this.redHive.tipCount * SCORE_HIVE_TIP_BONUS;
+    const blueHiveTip = this.blueHive.tipCount * SCORE_HIVE_TIP_BONUS;
 
     this.lastScore = {
       redPollenFlower,
       redPollenGarden,
       redNectar,
       redHiveTip,
+      redHiveTipsCount: this.redHive.tipCount,
       redTotal: redPollenFlower + redPollenGarden + redNectar + redHiveTip,
       bluePollenFlower,
       bluePollenGarden,
       blueNectar,
       blueHiveTip,
+      blueHiveTipsCount: this.blueHive.tipCount,
       blueTotal: bluePollenFlower + bluePollenGarden + blueNectar + blueHiveTip,
+      flowersUnlocked: this.flowersUnlocked,
     };
   }
 
-  private getHiveTiltRad(): number {
-    const q = this.hiveBeamBody.rotation();
-    return Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
+  /**
+   * Triggers a realistic HIVE tip test (loads enough torque/mass to snap the chosen alliance's HIVE
+   * through its bi-stable over-center stop for +20 pts).
+   * Positive impulse tips Red HIVE; negative impulse tips Blue HIVE.
+   */
+  nudgeHive(impulse: number): void {
+    if (!this.initialized) return;
+    const target = impulse >= 0 ? this.redHive : this.blueHive;
+    target.loadGrams = Math.max(target.loadGrams, HIVE_SPEC.tipMassThresholdGrams + 15);
+    const snapDir = target.upCell === 'south' ? 1 : -1;
+    target.angularVel += snapDir * Math.max(3.5, Math.abs(impulse) * 1.8);
   }
 
-  /**
-   * Apply direct impulse onto HIVE beam (useful for testing tipping mechanics or arm interaction).
-   */
-  nudgeHive(torqueZ: number): void {
-    if (!this.initialized) return;
-    this.hiveBeamBody.applyTorqueImpulse({ x: 0, y: 0, z: torqueZ }, true);
+  getScore(): ScoreBreakdown {
+    return this.lastScore;
   }
 
   getGamePieces(): GamePieceSnapshot[] {
@@ -879,48 +941,51 @@ export class BiobuzzPhysicsEngine {
     });
   }
 
-  getScore(): ScoreBreakdown {
-    return this.lastScore;
-  }
-
   getLiveFrame(): LiveSimFrame {
     const pos = this.robotBody.translation();
     const rot = this.robotBody.rotation();
-    const yaw = Math.atan2(2 * (rot.w * rot.y + rot.x * rot.z), 1 - 2 * (rot.y * rot.y + rot.z * rot.z));
     const vel = this.robotBody.linvel();
     const ang = this.robotBody.angvel();
-    const hiveTilt = this.getHiveTiltRad();
-    const hiveAngVel = this.hiveBeamBody.angvel().z;
+    const yaw = Math.atan2(2 * (rot.w * rot.y + rot.x * rot.z), 1 - 2 * (rot.y * rot.y + rot.z * rot.z));
 
     const pieces = this.getGamePieces();
-    const delayMs = this.realism.enabled ? this.realism.limelightLatencyMs : 0;
-    const rawLL = computeLimelight3A(
+    const rawLl = computeLimelight3A(
       pos.x,
-      pos.y,
+      0,
       pos.z,
       yaw,
       this.turretYawRad,
       pieces,
-      delayMs,
-      this.realism.enabled
+      this.realism.enabled ? this.realism.limelightLatencyMs : 0,
+      this.realism.enabled,
+      this.limelightCal,
+      { redTiltRad: this.redHive.tiltRad, blueTiltRad: this.blueHive.tiltRad }
     );
-    const limelight = this.limelightBuffer.push(this.simTimeS * 1000, delayMs, rawLL);
+    const delayedLl = this.limelightBuffer.push(
+      this.simTimeS * 1000,
+      this.realism.enabled ? this.realism.limelightLatencyMs : 0,
+      rawLl
+    );
 
-    let redOnHive = 0;
-    let blueOnHive = 0;
-    for (const p of pieces) {
-      if (p.scoredZone === 'hive') {
-        if (p.x < 0) redOnHive++;
-        else blueOnHive++;
-      }
-    }
+    const pp = this.pinpoint.update(pos.x, pos.z, yaw, vel.x, vel.z, ang.y, 0, false);
 
-    const tippedAlliance =
-      hiveTilt >= HIVE_SPEC.tipThresholdRad
+    const toHiveView = (h: InternalHive): SingleHiveState => ({
+      tiltRad: h.tiltRad,
+      angularVel: h.angularVel,
+      tipCount: h.tipCount,
+      upCell: h.upCell,
+      ballsInUpCell: h.ballsInUpCell,
+      loadGrams: Math.round(h.loadGrams),
+    });
+
+    const tippedAlliance: 'none' | 'red' | 'blue' =
+      this.redHive.tipCount > this.blueHive.tipCount
         ? 'red'
-        : hiveTilt <= -HIVE_SPEC.tipThresholdRad
+        : this.blueHive.tipCount > this.redHive.tipCount
           ? 'blue'
-          : 'none';
+          : this.redHive.tipCount > 0
+            ? 'red'
+            : 'none';
 
     return {
       robotX: pos.x,
@@ -937,19 +1002,23 @@ export class BiobuzzPhysicsEngine {
       intakeSpinRad: this.intakeSpinRad,
       wheelSpinRad: [...this.wheelSpinRad] as [number, number, number, number],
       heldPieceIds: [...this.heldBallIds],
-      heldPieceTypes: this.heldBallIds.map((id) => this.balls[id]?.type ?? 'pollen'),
+      heldPieceTypes: this.heldBallIds
+        .map((id) => this.balls[id]?.type)
+        .filter((t): t is GamePieceType => Boolean(t)),
       hive: {
-        tiltRad: hiveTilt,
-        angularVel: hiveAngVel,
-        redBallsOnHive: redOnHive,
-        blueBallsOnHive: blueOnHive,
+        tiltRad: this.redHive.tiltRad,
+        angularVel: this.redHive.angularVel,
+        redBallsOnHive: this.redHive.ballsInUpCell,
+        blueBallsOnHive: this.blueHive.ballsInUpCell,
         tippedAlliance,
+        red: toHiveView(this.redHive),
+        blue: toHiveView(this.blueHive),
       },
       batteryVoltageV: this.batteryVoltageV,
       totalCurrentA: Math.round(this.totalCurrentA * 10) / 10,
       loopTimeMs: computeLynxLoopTimeMs(this.realism.lynxBulkMode, this.realism.enabled, this.hubMode),
-      limelight,
-      pinpoint: this.pinpoint.update(pos.x, pos.z, yaw, vel.x, vel.z, ang.y, 0, false),
+      limelight: delayedLl,
+      pinpoint: pp,
       trajectoryPoints: this.computeTrajectoryPreview(),
       motorTicks: { ...this.motorTicks },
       motorVelTps: { ...this.motorVelTps },

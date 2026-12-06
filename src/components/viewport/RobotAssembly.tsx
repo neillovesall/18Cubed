@@ -79,6 +79,14 @@ export const RobotAssembly: React.FC = () => {
     [trajectoryGeometry, trajectoryMaterial]
   );
 
+  // Dispose GPU trajectory resources cleanly on unmount
+  useEffect(() => {
+    return () => {
+      trajectoryGeometry.dispose();
+      trajectoryMaterial.dispose();
+    };
+  }, [trajectoryGeometry, trajectoryMaterial]);
+
   // Partition parts for articulated animation in SIM mode & compute real turret pivot
   const { staticParts, turretParts, slideParts, turretPivot } = useMemo(() => {
     const st = [];
@@ -152,7 +160,7 @@ export const RobotAssembly: React.FC = () => {
     const selectedPart = parts.find((p) => p.instanceId === selectedPartId) ?? null;
 
     return (
-      <group>
+      <group key="cad-robot-root" position={[0, 0, 0]} rotation={[0, 0, 0]}>
         {/* All CAD Parts */}
         {parts.map((part) => {
           const isSelected = part.instanceId === selectedPartId;
@@ -187,7 +195,7 @@ export const RobotAssembly: React.FC = () => {
         })}
 
         {/* Onshape-Style Transform Gizmo with Magnetic Snapping on Release */}
-        {selectedPart && selectedObj && (
+        {selectedPart && !selectedPart.locked && !selectedPart.hidden && selectedObj && (
           <TransformControls
             key={selectedPart.instanceId}
             object={selectedObj}
@@ -267,7 +275,7 @@ export const RobotAssembly: React.FC = () => {
 
   // SIM / PATH / CODE Mode: 120Hz articulated robot + ballistic trajectory arc
   return (
-    <>
+    <group key="sim-robot-root">
       <group ref={robotRootRef}>
         {/* Chassis, Intake, Indexer, Electronics */}
         {staticParts.map((part) => (
@@ -317,7 +325,7 @@ export const RobotAssembly: React.FC = () => {
       </group>
 
       {/* Live 3D Ballistic Trajectory Arc Preview */}
-      <primitive object={trajectoryLineObj} ref={trajectoryLineRef} />
-    </>
+      <primitive object={trajectoryLineObj} ref={trajectoryLineRef} dispose={null} />
+    </group>
   );
 };
