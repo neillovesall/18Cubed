@@ -17,6 +17,7 @@ import {
   CheckCircle,
   Printer,
   ArrowUUpLeft,
+  ArrowUUpRight,
 } from '@phosphor-icons/react';
 import { toast } from 'sonner';
 import { StudioEnvironment } from '../viewport/StudioEnvironment';
@@ -59,22 +60,25 @@ export const PartStudioWorkspace: React.FC = () => {
   const [studioState, setStudioState] = useState<{
     design: PartStudioDesign;
     history: PartStudioDesign[];
+    future: PartStudioDesign[];
   }>(() => ({
     design: cloneDesign(PART_STUDIO_TEMPLATES[0]),
     history: [],
+    future: [],
   }));
-  const { design, history } = studioState;
+  const { design, history, future } = studioState;
   const [selectedFeatId, setSelectedFeatId] = useState<string | null>(
     PART_STUDIO_TEMPLATES[0].features[0]?.id ?? null
   );
   const [wireframe, setWireframe] = useState(false);
   const [showBed, setShowBed] = useState(true);
 
-  // Pure atomic state+history update (React 19 StrictMode safe, no nested setState calls)
+  // Pure atomic state+history update (React 19 StrictMode safe, full Undo & Redo)
   const commitDesign = (updater: (prev: PartStudioDesign) => PartStudioDesign) => {
     setStudioState((prev) => ({
       design: updater(prev.design),
       history: [...prev.history.slice(-24), cloneDesign(prev.design)],
+      future: [],
     }));
   };
 
@@ -91,11 +95,23 @@ export const PartStudioWorkspace: React.FC = () => {
       return {
         design: prev.history[prev.history.length - 1],
         history: prev.history.slice(0, -1),
+        future: [cloneDesign(prev.design), ...prev.future.slice(0, 24)],
       };
     });
   };
 
-  // Support Ctrl+Z undo inside Part Studio
+  const redoDesign = () => {
+    setStudioState((prev) => {
+      if (prev.future.length === 0) return prev;
+      return {
+        design: prev.future[0],
+        history: [...prev.history.slice(-24), cloneDesign(prev.design)],
+        future: prev.future.slice(1),
+      };
+    });
+  };
+
+  // Support Ctrl+Z undo & Ctrl+Y / Ctrl+Shift+Z redo inside Part Studio
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const el = e.target instanceof Element ? e.target : null;
@@ -108,9 +124,13 @@ export const PartStudioWorkspace: React.FC = () => {
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        undoDesign();
+        if (e.shiftKey) redoDesign();
+        else undoDesign();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redoDesign();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -319,15 +339,26 @@ export const PartStudioWorkspace: React.FC = () => {
             <Printer size={16} weight="duotone" className="text-[var(--accent)]" />
             <span className="text-xs font-bold text-[var(--text-primary)]">3D Print Part Studio</span>
           </div>
-          <StudioTooltip content="Undo last Part Studio edit">
-            <button
-              onClick={undoDesign}
-              disabled={history.length === 0}
-              className="studio-btn !py-0.5 !px-1.5 text-[10px]"
-            >
-              <ArrowUUpLeft size={12} /> Undo
-            </button>
-          </StudioTooltip>
+          <div className="flex items-center gap-1">
+            <StudioTooltip content="Undo last Part Studio edit" shortcut="Ctrl+Z">
+              <button
+                onClick={undoDesign}
+                disabled={history.length === 0}
+                className="studio-btn !py-0.5 !px-1.5 text-[10px]"
+              >
+                <ArrowUUpLeft size={12} /> Undo
+              </button>
+            </StudioTooltip>
+            <StudioTooltip content="Redo Part Studio edit" shortcut="Ctrl+Y">
+              <button
+                onClick={redoDesign}
+                disabled={future.length === 0}
+                className="studio-btn !py-0.5 !px-1.5 text-[10px]"
+              >
+                <ArrowUUpRight size={12} />
+              </button>
+            </StudioTooltip>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-3 space-y-4">
@@ -760,16 +791,16 @@ export const PartStudioWorkspace: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
+        <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
           {/* Exact Mesh Volume & Mass Card */}
-          <div className="studio-card p-3 space-y-2">
+          <div className="studio-card p-2.5 space-y-1.5">
             <div className="flex items-baseline justify-between">
               <span className="text-[11px] text-[var(--text-secondary)]">Calculated Print Mass</span>
-              <span className="text-lg font-bold font-mono text-[var(--accent)]">
+              <span className="text-base font-bold font-mono text-[var(--accent)]">
                 {built.massGrams.toFixed(1)} g
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-[11px] font-mono text-[var(--text-secondary)] pt-1 border-t border-[var(--border-subtle)]">
+            <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono text-[var(--text-secondary)] pt-1 border-t border-[var(--border-subtle)]">
               <div>Volume: {built.volumeCm3.toFixed(1)} cm³</div>
               <div className="text-right">Cost: ${built.filamentCostUsd.toFixed(2)}</div>
               <div className="col-span-2 text-[10px] text-[var(--text-muted)]">
@@ -780,7 +811,7 @@ export const PartStudioWorkspace: React.FC = () => {
           </div>
 
           {/* Filament Material & Infill */}
-          <div className="studio-card p-3 space-y-2.5 text-xs">
+          <div className="studio-card p-2.5 space-y-2 text-xs">
             <label className="space-y-1 block">
               <span className="text-[11px] text-[var(--text-secondary)] block">Filament Material</span>
               <select
@@ -855,7 +886,7 @@ export const PartStudioWorkspace: React.FC = () => {
           </div>
 
           {/* Printability Diagnostics */}
-          <div className="studio-card p-3 space-y-1.5 text-[11px]">
+          <div className="studio-card p-2.5 space-y-1 text-[11px]">
             <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
               {built.warnings.length === 0 ? (
                 <>

@@ -49,11 +49,25 @@ export function detectMountingHoles(
     }
   }
 
-  // Cluster points in each axis bucket using connected-component BFS so full circular bores are captured
+  // Cluster points in each axis bucket using a 3D spatial hash grid (O(N) vs O(N^2) BFS on dense STEP meshes)
   const neighborRadius = 0.0085;
+  const invCell = 1 / neighborRadius;
   const maxBoreSpan = 0.019;
+  const hashCell = (cx: number, cy: number, cz: number) => `${cx},${cy},${cz}`;
+
   (['y', 'x', 'z'] as const).forEach((axis) => {
     const pts = axisBuckets[axis];
+    if (pts.length < 6) return;
+
+    const grid = new Map<string, number[]>();
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const key = hashCell(Math.floor(p.x * invCell), Math.floor(p.y * invCell), Math.floor(p.z * invCell));
+      const bucket = grid.get(key);
+      if (bucket) bucket.push(i);
+      else grid.set(key, [i]);
+    }
+
     const visited = new Uint8Array(pts.length);
 
     for (let i = 0; i < pts.length && holes.length < 16; i++) {
@@ -65,15 +79,27 @@ export function detectMountingHoles(
 
       while (queue.length > 0 && cluster.length < 128) {
         const cur = queue.shift()!;
-        for (let j = 0; j < pts.length; j++) {
-          if (visited[j]) continue;
-          const p = pts[j];
-          const dCur = Math.hypot(p.x - cur.x, p.y - cur.y, p.z - cur.z);
-          const dSeed = Math.hypot(p.x - seed.x, p.y - seed.y, p.z - seed.z);
-          if (dCur <= neighborRadius && dSeed <= maxBoreSpan) {
-            visited[j] = 1;
-            cluster.push(p);
-            queue.push(p);
+        const gx = Math.floor(cur.x * invCell);
+        const gy = Math.floor(cur.y * invCell);
+        const gz = Math.floor(cur.z * invCell);
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dz = -1; dz <= 1; dz++) {
+              const cell = grid.get(hashCell(gx + dx, gy + dy, gz + dz));
+              if (!cell) continue;
+              for (let k = 0; k < cell.length; k++) {
+                const j = cell[k];
+                if (visited[j]) continue;
+                const p = pts[j];
+                const dCur = Math.hypot(p.x - cur.x, p.y - cur.y, p.z - cur.z);
+                const dSeed = Math.hypot(p.x - seed.x, p.y - seed.y, p.z - seed.z);
+                if (dCur <= neighborRadius && dSeed <= maxBoreSpan) {
+                  visited[j] = 1;
+                  cluster.push(p);
+                  queue.push(p);
+                }
+              }
+            }
           }
         }
       }

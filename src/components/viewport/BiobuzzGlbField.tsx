@@ -231,6 +231,7 @@ function updateTileThemeInPlace(root: THREE.Object3D, isLightTheme: boolean): vo
 }
 
 let cachedFieldPromise: Promise<LoadedBiobuzzGlb | null> | null = null;
+let cachedFieldResolved: LoadedBiobuzzGlb | null = null;
 
 function loadCachedBiobuzzField(initialLightTheme: boolean): Promise<LoadedBiobuzzGlb | null> {
   if (!cachedFieldPromise) {
@@ -268,7 +269,8 @@ function loadCachedBiobuzzField(initialLightTheme: boolean): Promise<LoadedBiobu
           if (redTrayPivot) redTrayPivot.rotation.x = -HIVE_SPEC.restTiltRad;
           if (blueTrayPivot) blueTrayPivot.rotation.x = HIVE_SPEC.restTiltRad;
 
-          resolve({ root, redTrayPivot, blueTrayPivot });
+          cachedFieldResolved = { root, redTrayPivot, blueTrayPivot };
+          resolve(cachedFieldResolved);
         },
         undefined,
         () => resolve(null)
@@ -348,10 +350,20 @@ interface BiobuzzGlbFieldProps {
 }
 
 export const BiobuzzGlbField: React.FC<BiobuzzGlbFieldProps> = ({ isLightTheme, onTraysReady }) => {
-  const [loadedRoot, setLoadedRoot] = useState<THREE.Group | null>(null);
+  const [loadedRoot, setLoadedRoot] = useState<THREE.Group | null>(() => cachedFieldResolved?.root ?? null);
 
   useEffect(() => {
     let cancelled = false;
+    if (cachedFieldResolved) {
+      updateTileThemeInPlace(cachedFieldResolved.root, isLightTheme);
+      setLoadedRoot(cachedFieldResolved.root);
+      onTraysReady({
+        red: cachedFieldResolved.redTrayPivot,
+        blue: cachedFieldResolved.blueTrayPivot,
+        loaded: true,
+      });
+      return;
+    }
     loadCachedBiobuzzField(isLightTheme).then((loaded) => {
       if (cancelled) return;
       if (loaded) {

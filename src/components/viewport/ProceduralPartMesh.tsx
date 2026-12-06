@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { PartManifest, PlacedPart } from '../../types/cad';
 import { PARTS_BY_ID } from '../../data/partsCatalog';
@@ -14,6 +14,75 @@ import {
   getRev15mmExtrusionGeom,
   getTrussSideplateGeom,
 } from '../../core/cad/realPartGeometry';
+
+// Shared MeshStandardMaterial cache (eliminates redundant shader/uniform allocations across 60+ static robot sub-meshes)
+const sharedMatCache = new Map<string, THREE.MeshStandardMaterial>();
+function getSharedMat(
+  color: string,
+  metalness = 0.5,
+  roughness = 0.5,
+  emissive = '#000000',
+  emissiveIntensity = 0
+): THREE.MeshStandardMaterial {
+  const key = `${color}|${metalness}|${roughness}|${emissive}|${emissiveIntensity}`;
+  let mat = sharedMatCache.get(key);
+  if (!mat) {
+    mat = new THREE.MeshStandardMaterial({
+      color,
+      metalness,
+      roughness,
+      emissive,
+      emissiveIntensity,
+    });
+    sharedMatCache.set(key, mat);
+  }
+  return mat;
+}
+
+const MECANUM_ROLLER_MAT = getSharedMat('#111827', 0.12, 0.86);
+
+/**
+ * Renders all 10 contoured 45° Mecanum barrel rollers in a single InstancedMesh draw call
+ * (cuts 40 draw calls down to 4 across a 4-wheel Mecanum chassis!).
+ */
+const MecanumRollersInstanced: React.FC<{
+  rollerGeom: THREE.BufferGeometry;
+  rollerOrbit: number;
+  slantSign: 1 | -1;
+}> = React.memo(({ rollerGeom, rollerOrbit, slantSign }) => {
+  const instRef = useRef<THREE.InstancedMesh>(null);
+  const count = 10;
+
+  useEffect(() => {
+    const mesh = instRef.current;
+    if (!mesh) return;
+    const outer = new THREE.Object3D();
+    const inner = new THREE.Object3D();
+    outer.add(inner);
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
+      outer.position.set(0, Math.cos(ang) * rollerOrbit, Math.sin(ang) * rollerOrbit);
+      outer.rotation.set(ang, 0, 0);
+      inner.rotation.set(0, 0, (Math.PI / 4) * slantSign);
+      outer.updateMatrixWorld(true);
+      mesh.setMatrixAt(i, inner.matrixWorld);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }, [rollerGeom, rollerOrbit, slantSign]);
+
+  return (
+    <instancedMesh
+      ref={instRef}
+      args={[undefined, undefined, count]}
+      geometry={rollerGeom}
+      material={MECANUM_ROLLER_MAT}
+      castShadow
+      frustumCulled={false}
+      dispose={null}
+    />
+  );
+});
+MecanumRollersInstanced.displayName = 'MecanumRollersInstanced';
 
 interface ProceduralPartMeshProps {
   part: PlacedPart;
@@ -133,58 +202,38 @@ export const ProceduralPartMesh: React.FC<ProceduralPartMeshProps> = React.memo(
                 : 'gobilda';
           const flangeGeom = getPerforatedFlangeGeom(length, h, wall, pattern);
           const webGeom = getPerforatedFlangeGeom(length, widthSpan, wall, pattern);
+          const channelMat = getSharedMat(baseColor, metalness, roughness, emissive, emissiveIntensity);
 
           return (
             <group onClick={handleClick} rotation={[0, isAlongZ ? Math.PI / 2 : 0, 0]}>
               {/* Bottom perforated web */}
               <mesh
                 geometry={webGeom}
+                material={channelMat}
                 dispose={null}
                 position={[0, -h / 2 + wall / 2, 0]}
                 rotation={[Math.PI / 2, 0, 0]}
                 castShadow
                 receiveShadow
-              >
-                <meshStandardMaterial
-                  color={baseColor}
-                  metalness={metalness}
-                  roughness={roughness}
-                  emissive={emissive}
-                  emissiveIntensity={emissiveIntensity}
-                />
-              </mesh>
+              />
               {/* Left perforated flange */}
               <mesh
                 geometry={flangeGeom}
+                material={channelMat}
                 dispose={null}
                 position={[0, 0, -widthSpan / 2 + wall / 2]}
                 castShadow
                 receiveShadow
-              >
-                <meshStandardMaterial
-                  color={baseColor}
-                  metalness={metalness}
-                  roughness={roughness}
-                  emissive={emissive}
-                  emissiveIntensity={emissiveIntensity}
-                />
-              </mesh>
+              />
               {/* Right perforated flange */}
               <mesh
                 geometry={flangeGeom}
+                material={channelMat}
                 dispose={null}
                 position={[0, 0, widthSpan / 2 - wall / 2]}
                 castShadow
                 receiveShadow
-              >
-                <meshStandardMaterial
-                  color={baseColor}
-                  metalness={metalness}
-                  roughness={roughness}
-                  emissive={emissive}
-                  emissiveIntensity={emissiveIntensity}
-                />
-              </mesh>
+              />
             </group>
           );
         }
@@ -212,60 +261,28 @@ export const ProceduralPartMesh: React.FC<ProceduralPartMeshProps> = React.memo(
           const r = h / 2;
           const sidePlateGeom = getMecanumSideplateGeom(r * 0.87, 0.003);
           const rollerGeom = getMecanumRollerGeom(w * 0.96, r * 0.21);
-          const rollerCount = 10;
           const rollerOrbit = r * 0.80;
           // Left/right wheel slant handedness based on X placement
-          const slantSign = part.position.x * part.position.z >= 0 ? 1 : -1;
+          const slantSign: 1 | -1 = part.position.x * part.position.z >= 0 ? 1 : -1;
+          const plateMat = getSharedMat(colliding ? '#ef4444' : '#334155', 0.78, 0.32, emissive, emissiveIntensity);
+          const hubGoldMat = getSharedMat('#eab308', 0.82, 0.25);
+          const axleMat = getSharedMat('#e2e8f0', 0.95, 0.18);
 
           return (
             <group onClick={handleClick}>
               {/* Dual machined anodized steel side plates */}
-              <mesh geometry={sidePlateGeom} dispose={null} position={[-w * 0.36, 0, 0]} castShadow receiveShadow>
-                <meshStandardMaterial
-                  color={colliding ? '#ef4444' : '#334155'}
-                  metalness={0.78}
-                  roughness={0.32}
-                  emissive={emissive}
-                  emissiveIntensity={emissiveIntensity}
-                />
-              </mesh>
-              <mesh geometry={sidePlateGeom} dispose={null} position={[w * 0.36, 0, 0]} castShadow receiveShadow>
-                <meshStandardMaterial
-                  color={colliding ? '#ef4444' : '#334155'}
-                  metalness={0.78}
-                  roughness={0.32}
-                  emissive={emissive}
-                  emissiveIntensity={emissiveIntensity}
-                />
-              </mesh>
+              <mesh geometry={sidePlateGeom} material={plateMat} dispose={null} position={[-w * 0.36, 0, 0]} castShadow receiveShadow />
+              <mesh geometry={sidePlateGeom} material={plateMat} dispose={null} position={[w * 0.36, 0, 0]} castShadow receiveShadow />
               {/* Gold anodized goBILDA 8mm REX clamping hub */}
-              <mesh rotation={[0, 0, Math.PI / 2]} castShadow>
+              <mesh rotation={[0, 0, Math.PI / 2]} material={hubGoldMat} castShadow>
                 <cylinderGeometry args={[r * 0.30, r * 0.30, w * 1.06, 16]} />
-                <meshStandardMaterial color="#eab308" metalness={0.82} roughness={0.25} />
               </mesh>
               {/* Stainless inner axle core */}
-              <mesh rotation={[0, 0, Math.PI / 2]}>
+              <mesh rotation={[0, 0, Math.PI / 2]} material={axleMat}>
                 <cylinderGeometry args={[0.005, 0.005, w * 1.14, 8]} />
-                <meshStandardMaterial color="#e2e8f0" metalness={0.95} roughness={0.18} />
               </mesh>
-              {/* 10 contoured 45-degree TPU barrel rollers tangent to wheel rim */}
-              {Array.from({ length: rollerCount }, (_, i) => {
-                const ang = (i / rollerCount) * Math.PI * 2;
-                const y = Math.cos(ang) * rollerOrbit;
-                const z = Math.sin(ang) * rollerOrbit;
-                return (
-                  <group key={i} position={[0, y, z]} rotation={[ang, 0, 0]}>
-                    <mesh
-                      geometry={rollerGeom}
-                      dispose={null}
-                      rotation={[0, 0, (Math.PI / 4) * slantSign]}
-                      castShadow
-                    >
-                      <meshStandardMaterial color="#111827" metalness={0.12} roughness={0.86} />
-                    </mesh>
-                  </group>
-                );
-              })}
+              {/* 10 contoured 45-degree TPU barrel rollers batched in 1 InstancedMesh draw call */}
+              <MecanumRollersInstanced rollerGeom={rollerGeom} rollerOrbit={rollerOrbit} slantSign={slantSign} />
             </group>
           );
         }
@@ -343,48 +360,36 @@ export const ProceduralPartMesh: React.FC<ProceduralPartMeshProps> = React.memo(
         case 'motor_ultraplanetary':
         case 'motor_maverick': {
           const r = w / 2;
+          const capMat = getSharedMat('#0f172a', 0.25, 0.68);
+          const headerMat = getSharedMat('#f8fafc', 0.5, 0.4);
+          const canMat = getSharedMat('#1f2937', 0.78, 0.32, emissive, emissiveIntensity);
+          const gearMat = getSharedMat(baseColor, 0.78, 0.26, emissive, emissiveIntensity);
+          const faceMat = getSharedMat('#cbd5e1', 0.9, 0.2);
+          const shaftMat = getSharedMat('#f1f5f9', 0.95, 0.16);
           return (
             <group onClick={handleClick}>
               {/* Rear magnetic quadrature encoder cap + JST-PH header */}
-              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, -d * 0.44]}>
+              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, -d * 0.44]} material={capMat}>
                 <cylinderGeometry args={[r * 0.88, r * 0.88, d * 0.12, 18]} />
-                <meshStandardMaterial color="#0f172a" metalness={0.25} roughness={0.68} />
               </mesh>
-              <mesh position={[0, r * 0.72, -d * 0.45]}>
+              <mesh position={[0, r * 0.72, -d * 0.45]} material={headerMat}>
                 <boxGeometry args={[0.012, 0.008, 0.008]} />
-                <meshStandardMaterial color="#f8fafc" roughness={0.4} />
               </mesh>
               {/* RS-555 Brushed DC motor can */}
-              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, -d * 0.12]} castShadow>
+              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, -d * 0.12]} material={canMat} castShadow>
                 <cylinderGeometry args={[r * 0.96, r * 0.96, d * 0.50, 20]} />
-                <meshStandardMaterial
-                  color="#1f2937"
-                  metalness={0.78}
-                  roughness={0.32}
-                  emissive={emissive}
-                  emissiveIntensity={emissiveIntensity}
-                />
               </mesh>
               {/* Anodized planetary gearbox housing (Yellow / Orange / Blue) */}
-              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, d * 0.25]} castShadow>
+              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, d * 0.25]} material={gearMat} castShadow>
                 <cylinderGeometry args={[r * 1.02, r * 1.02, d * 0.32, 22]} />
-                <meshStandardMaterial
-                  color={baseColor}
-                  metalness={0.78}
-                  roughness={0.26}
-                  emissive={emissive}
-                  emissiveIntensity={emissiveIntensity}
-                />
               </mesh>
               {/* Machined aluminum faceplate boss */}
-              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, d * 0.42]}>
+              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, d * 0.42]} material={faceMat}>
                 <cylinderGeometry args={[r * 0.58, r * 0.62, 0.006, 16]} />
-                <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.2} />
               </mesh>
               {/* 8mm REX / 5mm Hex stainless output shaft */}
-              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, d * 0.52]}>
+              <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0, d * 0.52]} material={shaftMat}>
                 <cylinderGeometry args={[0.004, 0.004, 0.024, 6]} />
-                <meshStandardMaterial color="#f1f5f9" metalness={0.95} roughness={0.16} />
               </mesh>
             </group>
           );
@@ -548,31 +553,18 @@ export const ProceduralPartMesh: React.FC<ProceduralPartMeshProps> = React.memo(
           const plateGeom = getTrussSideplateGeom(d, h * 0.85, 0.005);
           const starGeom = getCompliantStarWheelGeom(0.030, 0.010, 0.012, 6);
           const starCount = Math.max(4, Math.min(7, Math.floor((w * 1000) / 42)));
+          const sideMat = getSharedMat('#64748b', 0.84, 0.26, emissive, emissiveIntensity);
+          const starMat = getSharedMat(baseColor, 0.12, 0.78, emissive, emissiveIntensity);
+          const shaftMat = getSharedMat('#e2e8f0', 0.95, 0.18);
+          const braceMat = getSharedMat('#cbd5e1', 0.86, 0.24);
           return (
             <group onClick={handleClick}>
               {/* Left & right machined intake side plates */}
-              <mesh geometry={plateGeom} dispose={null} position={[-w / 2 + 0.004, 0, 0]} castShadow>
-                <meshStandardMaterial
-                  color="#64748b"
-                  metalness={0.84}
-                  roughness={0.26}
-                  emissive={emissive}
-                  emissiveIntensity={emissiveIntensity}
-                />
-              </mesh>
-              <mesh geometry={plateGeom} dispose={null} position={[w / 2 - 0.004, 0, 0]} castShadow>
-                <meshStandardMaterial
-                  color="#64748b"
-                  metalness={0.84}
-                  roughness={0.26}
-                  emissive={emissive}
-                  emissiveIntensity={emissiveIntensity}
-                />
-              </mesh>
+              <mesh geometry={plateGeom} material={sideMat} dispose={null} position={[-w / 2 + 0.004, 0, 0]} castShadow />
+              <mesh geometry={plateGeom} material={sideMat} dispose={null} position={[w / 2 - 0.004, 0, 0]} castShadow />
               {/* Main 8mm REX drive shaft */}
-              <mesh rotation={[0, 0, Math.PI / 2]} position={[0, 0, d * 0.22]}>
+              <mesh rotation={[0, 0, Math.PI / 2]} position={[0, 0, d * 0.22]} material={shaftMat}>
                 <cylinderGeometry args={[0.004, 0.004, w * 0.98, 8]} />
-                <meshStandardMaterial color="#e2e8f0" metalness={0.95} roughness={0.18} />
               </mesh>
               {/* Compliant 6-fin star wheels along intake axle */}
               {Array.from({ length: starCount }, (_, i) => {
@@ -581,25 +573,17 @@ export const ProceduralPartMesh: React.FC<ProceduralPartMeshProps> = React.memo(
                   <mesh
                     key={i}
                     geometry={starGeom}
+                    material={starMat}
                     dispose={null}
                     position={[frac * w * 0.78, 0, d * 0.22]}
                     rotation={[i * 0.45, 0, 0]}
                     castShadow
-                  >
-                    <meshStandardMaterial
-                      color={baseColor}
-                      metalness={0.12}
-                      roughness={0.78}
-                      emissive={emissive}
-                      emissiveIntensity={emissiveIntensity}
-                    />
-                  </mesh>
+                  />
                 );
               })}
               {/* Cross-brace tube */}
-              <mesh position={[0, h * 0.24, -d * 0.34]} rotation={[0, 0, Math.PI / 2]}>
+              <mesh position={[0, h * 0.24, -d * 0.34]} rotation={[0, 0, Math.PI / 2]} material={braceMat}>
                 <cylinderGeometry args={[0.006, 0.006, w * 0.96, 10]} />
-                <meshStandardMaterial color="#cbd5e1" metalness={0.86} roughness={0.24} />
               </mesh>
             </group>
           );

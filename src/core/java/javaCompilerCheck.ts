@@ -282,8 +282,13 @@ export function analyzeFtcJavaSource(
     const lineText = lines[i];
     const lineNum = i + 1;
 
+    // Strip string/char literal contents before counting braces so "{}" inside strings never corrupt scope tracking
+    const braceScanLine = lineText
+      .replace(/"(?:\\.|[^"\\])*"/g, (m) => ' '.repeat(m.length))
+      .replace(/'(?:\\.|[^'\\])*'/g, (m) => ' '.repeat(m.length));
+
     // Update lexical scope stack on braces
-    for (const ch of lineText) {
+    for (const ch of braceScanLine) {
       if (ch === '{') {
         braceDepth++;
         scopeStack.push(new Set());

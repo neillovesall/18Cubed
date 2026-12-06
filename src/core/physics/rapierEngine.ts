@@ -163,6 +163,7 @@ export class BiobuzzPhysicsEngine {
 
   private initialized = false;
   private accumulatorS = 0;
+  private pieceSnapshots: GamePieceSnapshot[] = [];
 
   async init(config?: {
     driveType?: DriveType;
@@ -378,6 +379,21 @@ export class BiobuzzPhysicsEngine {
 
     // Preload 2 Pollen pieces inside robot for immediate HIVE shooting test
     this.preloadPiecesIntoRobot(2);
+
+    // Pre-allocate reusable snapshot buffer (eliminates 112 per-frame object allocations)
+    this.pieceSnapshots = this.balls.map((b) => ({
+      id: b.id,
+      type: b.type,
+      x: 0,
+      y: 0,
+      z: 0,
+      qx: 0,
+      qy: 0,
+      qz: 0,
+      qw: 1,
+      heldByRobot: b.heldByRobot,
+      scoredZone: b.scoredZone,
+    }));
   }
 
   private preloadPiecesIntoRobot(count: number): void {
@@ -552,13 +568,14 @@ export class BiobuzzPhysicsEngine {
     if (this.hasShooter) {
       this.flywheelTargetRpm = Math.max(0, Math.min(5800, control.flywheelTargetRpm));
       const rpmErr = this.flywheelTargetRpm - this.flywheelRpm;
-      const fwKp = this.pidGains ? Math.max(0.0004, this.pidGains.flywheel.kP * 0.15) : 0.0018;
-      const fwKfScale = this.pidGains ? Math.max(0.5, Math.min(1.35, this.pidGains.flywheel.kF / 13.4)) : 1.0;
-      const fwCmd = this.flywheelTargetRpm > 50 ? Math.max(0, Math.min(1, rpmErr * fwKp + (this.flywheelTargetRpm / 5800) * fwKfScale)) : 0;
+      // PidTunerPanel flywheel gains are directly in motor-power-per-RPM units (default kP=0.00045, kF=0.000172)
+      const fwKp = this.pidGains ? this.pidGains.flywheel.kP : 0.00045;
+      const fwKf = this.pidGains ? this.pidGains.flywheel.kF : 0.000172;
+      const fwCmd = this.flywheelTargetRpm > 50 ? Math.max(0, Math.min(1, rpmErr * fwKp + this.flywheelTargetRpm * fwKf)) : 0;
       const mFw = solveMotorDynamics('gobilda_6000', fwCmd, this.flywheelRpm, this.batteryVoltageV);
       flywheelCurrent = mFw.currentA;
 
-      const accelRpmPerS = this.flywheelTargetRpm > 50 ? 4900 * Math.max(0.55, Math.min(1.35, fwCmd * 1.2)) * voltageScale : -1400;
+      const accelRpmPerS = this.flywheelTargetRpm > 50 ? 5400 * Math.max(0.15, Math.min(1.4, fwCmd)) * voltageScale : -1400;
       if (this.flywheelRpm < this.flywheelTargetRpm) {
         this.flywheelRpm = Math.min(this.flywheelTargetRpm, this.flywheelRpm + accelRpmPerS * dt);
       } else {
@@ -767,9 +784,9 @@ export class BiobuzzPhysicsEngine {
     const dirX = Math.sin(shootYaw);
     const dirZ = Math.cos(shootYaw);
 
-    // High-arc launch velocity tuned to clear BIOBUZZ's 53.4"–65.5" elevated HIVE mouth!
-    const exitSpeed = Math.max(4.2, Math.min(8.6, (this.flywheelRpm / 3950) * 6.85));
-    const launchElevRad = 0.98; // ~56.2° steep descending arc into HIVE cell
+    // High-arc launch velocity tuned to clear BIOBUZZ's 53.4"–65.5" elevated HIVE mouth (~1.76m apex)
+    const exitSpeed = Math.max(4.0, Math.min(7.8, (this.flywheelRpm / 3950) * 6.18));
+    const launchElevRad = 0.96; // ~55.0° descending arc cleanly into HIVE cell opening
 
     const vx = dirX * exitSpeed * Math.cos(launchElevRad) + robotVx * 0.45;
     const vy = exitSpeed * Math.sin(launchElevRad);
@@ -808,8 +825,8 @@ export class BiobuzzPhysicsEngine {
       this.flywheelTargetRpm >= 2200
         ? Math.max(this.flywheelRpm, this.flywheelTargetRpm * 0.92)
         : 3950;
-    const exitSpeed = Math.max(4.2, Math.min(8.6, (previewRpm / 3950) * 6.85));
-    const elev = 0.98;
+    const exitSpeed = Math.max(4.0, Math.min(7.8, (previewRpm / 3950) * 6.18));
+    const elev = 0.96;
 
     const x0 = pos.x + dirX * 0.16;
     const y0 = pos.y + 0.32;
@@ -922,23 +939,23 @@ export class BiobuzzPhysicsEngine {
 
   getGamePieces(): GamePieceSnapshot[] {
     if (!this.initialized) return [];
-    return this.balls.map((b) => {
+    const len = this.balls.length;
+    for (let i = 0; i < len; i++) {
+      const b = this.balls[i];
       const t = b.body.translation();
       const r = b.body.rotation();
-      return {
-        id: b.id,
-        type: b.type,
-        x: t.x,
-        y: t.y,
-        z: t.z,
-        qx: r.x,
-        qy: r.y,
-        qz: r.z,
-        qw: r.w,
-        heldByRobot: b.heldByRobot,
-        scoredZone: b.scoredZone,
-      };
-    });
+      const slot = this.pieceSnapshots[i];
+      slot.x = t.x;
+      slot.y = t.y;
+      slot.z = t.z;
+      slot.qx = r.x;
+      slot.qy = r.y;
+      slot.qz = r.z;
+      slot.qw = r.w;
+      slot.heldByRobot = b.heldByRobot;
+      slot.scoredZone = b.scoredZone;
+    }
+    return this.pieceSnapshots;
   }
 
   getLiveFrame(): LiveSimFrame {

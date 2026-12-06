@@ -108,4 +108,33 @@ public class S extends LinearOpMode {
     expect(err.message).not.toContain('Sad sad panda');
     expect(err.message).toMatch(/Expecting/i);
   });
+
+  it('ignores braces inside Java string and char literals when tracking lexical scopes', () => {
+    const withStringBraces = `package org.firstinspires.ftc.teamcode;
+import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
+import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+
+@TeleOp(name="StringBraces")
+public class StringBraces extends LinearOpMode {
+    @Override
+    public void runOpMode() {
+        String openBraceStr = "{{{";
+        if (true) {
+            double x = 1.0;
+            telemetry.addData("A", x);
+        }
+        if (true) {
+            double x = 2.0;
+            telemetry.addData("B", x);
+        }
+        telemetry.addData("Raw", openBraceStr);
+        telemetry.update();
+        waitForStart();
+    }
+}`;
+    const report = analyzeFtcJavaSource(withStringBraces, DEFAULT_ROBOT_HW);
+    const errors = report.diagnostics.filter((d) => d.severity === 'error');
+    expect(errors, `Unexpected scope errors: ${JSON.stringify(errors)}`).toHaveLength(0);
+    expect(report.valid).toBe(true);
+  });
 });

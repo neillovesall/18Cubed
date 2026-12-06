@@ -93,6 +93,10 @@ export function useJavaEmulator() {
 
   // Continuously push live physics sensors & gamepads to worker at ~60Hz while running
   useEffect(() => {
+    let sabTick = 0;
+    let lastGamepadSig = '';
+    let lastNeuralSig = '';
+
     const interval = window.setInterval(() => {
       const worker = workerRef.current;
       const frame = simRuntimeBus.liveFrame;
@@ -125,6 +129,29 @@ export function useJavaEmulator() {
         f[SAB_IDX.FW_VEL_TPS] = frame.motorVelTps.flywheel ?? 0;
         f[SAB_IDX.TURRET_TICKS] = frame.motorTicks.turret ?? 0;
         f[SAB_IDX.SLIDES_TICKS] = frame.motorTicks.slides ?? 0;
+
+        // SAB already carries all scalar telemetry lock-free; only post lightweight deltas
+        // for gamepads, neural detector strings, and low-rate motor current updates!
+        sabTick++;
+        const gpSig = `${gp1.left_stick_x},${gp1.left_stick_y},${gp1.right_stick_x},${gp1.right_trigger},${gp1.left_bumper},${gp1.a},${gp2.right_stick_x},${gp2.left_stick_y}`;
+        const neuralSig = `${frame.limelight.neuralTargetType}:${frame.limelight.neuralTx.toFixed(1)}`;
+        if (gpSig !== lastGamepadSig || neuralSig !== lastNeuralSig || sabTick % 6 === 0) {
+          lastGamepadSig = gpSig;
+          lastNeuralSig = neuralSig;
+          worker.postMessage({
+            type: 'DELTA',
+            gamepad1: gp1,
+            gamepad2: gp2,
+            motorCurrentA: frame.motorCurrentA,
+            neural: {
+              neuralTx: frame.limelight.neuralTx,
+              neuralTy: frame.limelight.neuralTy,
+              neuralTa: frame.limelight.neuralTa,
+              neuralTargetType: frame.limelight.neuralTargetType,
+            },
+          });
+        }
+        return;
       }
 
       worker.postMessage({

@@ -79,9 +79,14 @@ export const BiobuzzFieldScene: React.FC = () => {
   const lowFpsSecondsRef = useRef(0);
   const lowFpsPromptShownRef = useRef(false);
 
-  // Reset FPS safeguard accumulator whenever user changes graphics quality
+  // Reset FPS safeguard accumulator and tray refs cleanly when toggling Graphics LOD
   useEffect(() => {
     lowFpsSecondsRef.current = 0;
+    if (graphicsQuality === 'performance') {
+      glbRedTrayRef.current = null;
+      glbBlueTrayRef.current = null;
+      setGlbLoaded(false);
+    }
   }, [graphicsQuality]);
 
   // Lightweight LOD ball geometries (12x10 for Balanced, 10x8 for Performance — saves ~119k tris/frame!)
@@ -408,9 +413,10 @@ export const BiobuzzFieldScene: React.FC = () => {
         ? perfNectarGeom
         : balancedNectarGeom;
 
-  const localTagYOffsetM = (HIVE_TAG_LOCAL_Z_IN - HIVE_SPEC.pivotHeightM / INCH_TO_M) * INCH_TO_M - 0.004;
+  const localTagYOffsetM = (HIVE_TAG_LOCAL_Z_IN - HIVE_SPEC.pivotHeightM / INCH_TO_M) * INCH_TO_M - 0.002;
   const localTagZOffsetM = HIVE_TAG_LOCAL_Y_IN * INCH_TO_M;
   const tagSizeM = 3.25 * INCH_TO_M;
+  const trayDeckYOffsetM = localTagYOffsetM + 0.014;
 
   return (
     <group>
@@ -444,24 +450,29 @@ export const BiobuzzFieldScene: React.FC = () => {
           <group>
             {[-0.603, 0.603].map((fx, i) => (
               <group key={i} position={[fx, 0, 0]}>
-                <mesh position={[0, 0.025, 0]}>
-                  <boxGeometry args={[0.045, 0.045, 0.99]} />
+                <mesh position={[0, 0.022, 0]}>
+                  <boxGeometry args={[0.042, 0.042, 0.99]} />
                   <meshLambertMaterial color="#94a3b8" />
                 </mesh>
-                <mesh position={[0, HIVE_SPEC.pivotHeightM / 2, -0.46]}>
-                  <boxGeometry args={[0.036, HIVE_SPEC.pivotHeightM, 0.042]} />
+                {/* Angled A-Frame legs matching official BIOBUZZ A-frame silhouette */}
+                <mesh position={[0, HIVE_SPEC.pivotHeightM * 0.5, -0.24]} rotation={[-0.36, 0, 0]}>
+                  <boxGeometry args={[0.032, HIVE_SPEC.pivotHeightM * 1.07, 0.036]} />
                   <meshLambertMaterial color="#cbd5e1" />
                 </mesh>
-                <mesh position={[0, HIVE_SPEC.pivotHeightM / 2, 0.46]}>
-                  <boxGeometry args={[0.036, HIVE_SPEC.pivotHeightM, 0.042]} />
+                <mesh position={[0, HIVE_SPEC.pivotHeightM * 0.5, 0.24]} rotation={[0.36, 0, 0]}>
+                  <boxGeometry args={[0.032, HIVE_SPEC.pivotHeightM * 1.07, 0.036]} />
                   <meshLambertMaterial color="#cbd5e1" />
                 </mesh>
               </group>
             ))}
-            {/* Central horizontal axle shaft */}
+            {/* Central horizontal axle shaft & A-frame center tie plate */}
             <mesh position={[0, HIVE_SPEC.pivotHeightM, 0]} rotation={[0, 0, Math.PI / 2]}>
               <cylinderGeometry args={[0.014, 0.014, 1.24, 10]} />
               <meshLambertMaterial color="#94a3b8" />
+            </mesh>
+            <mesh position={[0, HIVE_SPEC.pivotHeightM * 0.68, 0]}>
+              <boxGeometry args={[1.16, 0.08, 0.022]} />
+              <meshLambertMaterial color="#e2e8f0" />
             </mesh>
 
             {/* Red Alliance Pivoting HIVE Tray (Tags 30-33 Rear, 34-37 Audience) */}
@@ -470,15 +481,28 @@ export const BiobuzzFieldScene: React.FC = () => {
               position={[-HIVE_SPEC.pivotXOffsetM, HIVE_SPEC.pivotHeightM, 0]}
               rotation={[-HIVE_SPEC.restTiltRad, 0, 0]}
             >
-              <mesh>
-                <boxGeometry args={[HIVE_SPEC.cellWidthM, 0.055, HIVE_SPEC.barLengthM]} />
-                <meshLambertMaterial color="#dc2626" />
+              {/* Slender alloy spine + white underside decal plate (AprilTags flush beneath) */}
+              <mesh position={[0, trayDeckYOffsetM, 0]}>
+                <boxGeometry args={[0.43, 0.022, 0.84]} />
+                <meshLambertMaterial color="#e2e8f0" />
               </mesh>
-              {[-HIVE_SPEC.armLengthM, HIVE_SPEC.armLengthM].map((cz, ci) => (
-                <mesh key={ci} position={[0, HIVE_SPEC.cellHeightM * 0.5, cz]}>
-                  <boxGeometry args={[HIVE_SPEC.cellWidthM * 0.96, HIVE_SPEC.cellHeightM, HIVE_SPEC.cellDepthM]} />
-                  <meshLambertMaterial color="#fca5a5" transparent opacity={0.28} depthWrite={false} />
+              {[-HIVE_SPEC.cellWidthM / 2 + 0.015, HIVE_SPEC.cellWidthM / 2 - 0.015].map((rx, ri) => (
+                <mesh key={ri} position={[rx, 0.008, 0]}>
+                  <boxGeometry args={[0.026, 0.032, HIVE_SPEC.barLengthM]} />
+                  <meshLambertMaterial color="#dc2626" />
                 </mesh>
+              ))}
+              {[-HIVE_SPEC.armLengthM, HIVE_SPEC.armLengthM].map((cz, ci) => (
+                <group key={ci} position={[0, 0, cz]}>
+                  <mesh position={[0, HIVE_SPEC.cellHeightM * 0.5, 0]}>
+                    <boxGeometry args={[HIVE_SPEC.cellWidthM * 0.94, HIVE_SPEC.cellHeightM, HIVE_SPEC.cellDepthM]} />
+                    <meshLambertMaterial color="#f87171" transparent opacity={0.22} depthWrite={false} />
+                  </mesh>
+                  <mesh position={[0, HIVE_SPEC.cellHeightM, 0]}>
+                    <boxGeometry args={[HIVE_SPEC.cellWidthM, 0.022, HIVE_SPEC.cellDepthM]} />
+                    <meshLambertMaterial color="#dc2626" wireframe />
+                  </mesh>
+                </group>
               ))}
               {HIVE_TAG_X_OFFSETS_IN.map((xOffIn, i) => (
                 <React.Fragment key={i}>
@@ -510,15 +534,27 @@ export const BiobuzzFieldScene: React.FC = () => {
               position={[HIVE_SPEC.pivotXOffsetM, HIVE_SPEC.pivotHeightM, 0]}
               rotation={[HIVE_SPEC.restTiltRad, 0, 0]}
             >
-              <mesh>
-                <boxGeometry args={[HIVE_SPEC.cellWidthM, 0.055, HIVE_SPEC.barLengthM]} />
-                <meshLambertMaterial color="#0284c7" />
+              <mesh position={[0, trayDeckYOffsetM, 0]}>
+                <boxGeometry args={[0.43, 0.022, 0.84]} />
+                <meshLambertMaterial color="#e2e8f0" />
               </mesh>
-              {[-HIVE_SPEC.armLengthM, HIVE_SPEC.armLengthM].map((cz, ci) => (
-                <mesh key={ci} position={[0, HIVE_SPEC.cellHeightM * 0.5, cz]}>
-                  <boxGeometry args={[HIVE_SPEC.cellWidthM * 0.96, HIVE_SPEC.cellHeightM, HIVE_SPEC.cellDepthM]} />
-                  <meshLambertMaterial color="#93c5fd" transparent opacity={0.28} depthWrite={false} />
+              {[-HIVE_SPEC.cellWidthM / 2 + 0.015, HIVE_SPEC.cellWidthM / 2 - 0.015].map((rx, ri) => (
+                <mesh key={ri} position={[rx, 0.008, 0]}>
+                  <boxGeometry args={[0.026, 0.032, HIVE_SPEC.barLengthM]} />
+                  <meshLambertMaterial color="#0284c7" />
                 </mesh>
+              ))}
+              {[-HIVE_SPEC.armLengthM, HIVE_SPEC.armLengthM].map((cz, ci) => (
+                <group key={ci} position={[0, 0, cz]}>
+                  <mesh position={[0, HIVE_SPEC.cellHeightM * 0.5, 0]}>
+                    <boxGeometry args={[HIVE_SPEC.cellWidthM * 0.94, HIVE_SPEC.cellHeightM, HIVE_SPEC.cellDepthM]} />
+                    <meshLambertMaterial color="#60a5fa" transparent opacity={0.22} depthWrite={false} />
+                  </mesh>
+                  <mesh position={[0, HIVE_SPEC.cellHeightM, 0]}>
+                    <boxGeometry args={[HIVE_SPEC.cellWidthM, 0.022, HIVE_SPEC.cellDepthM]} />
+                    <meshLambertMaterial color="#0284c7" wireframe />
+                  </mesh>
+                </group>
               ))}
               {HIVE_TAG_X_OFFSETS_IN.map((xOffIn, i) => (
                 <React.Fragment key={i}>
@@ -573,10 +609,11 @@ export const BiobuzzFieldScene: React.FC = () => {
         </group>
       )}
 
-      {/* InstancedMesh #1: 40 POLLEN (71.1mm / 24.9g AndyMark am-5851) — frustumCulled={false} prevents origin-cull bug */}
+      {/* InstancedMesh #1: 40 POLLEN (71.1mm / 24.9g AndyMark am-5851) — geometry prop swaps in-place without reconstructing InstancedMesh */}
       <instancedMesh
         ref={pollenInstRef}
-        args={[pollenGeo, undefined, 40]}
+        args={[undefined, undefined, 40]}
+        geometry={pollenGeo}
         frustumCulled={false}
         dispose={null}
       >
@@ -586,7 +623,8 @@ export const BiobuzzFieldScene: React.FC = () => {
       {/* InstancedMesh #2: 8 RED NECTAR (91.4mm / 41.3g AndyMark am-5852) */}
       <instancedMesh
         ref={nectarRedInstRef}
-        args={[nectarGeo, undefined, 8]}
+        args={[undefined, undefined, 8]}
+        geometry={nectarGeo}
         frustumCulled={false}
         dispose={null}
       >
@@ -596,7 +634,8 @@ export const BiobuzzFieldScene: React.FC = () => {
       {/* InstancedMesh #3: 8 BLUE NECTAR (91.4mm / 41.3g AndyMark am-5852) */}
       <instancedMesh
         ref={nectarBlueInstRef}
-        args={[nectarGeo, undefined, 8]}
+        args={[undefined, undefined, 8]}
+        geometry={nectarGeo}
         frustumCulled={false}
         dispose={null}
       >

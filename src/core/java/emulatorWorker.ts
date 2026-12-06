@@ -18,7 +18,20 @@ interface WorkerSensorMsg {
   snapshot: EmulatorSensorSnapshot;
 }
 
-type WorkerInbound = WorkerStartMsg | WorkerStopMsg | WorkerSensorMsg;
+interface WorkerDeltaMsg {
+  type: 'DELTA';
+  gamepad1: EmulatorSensorSnapshot['gamepad1'];
+  gamepad2: EmulatorSensorSnapshot['gamepad2'];
+  motorCurrentA: Record<string, number>;
+  neural: {
+    neuralTx: number;
+    neuralTy: number;
+    neuralTa: number;
+    neuralTargetType: EmulatorSensorSnapshot['limelight']['neuralTargetType'];
+  };
+}
+
+type WorkerInbound = WorkerStartMsg | WorkerStopMsg | WorkerSensorMsg | WorkerDeltaMsg;
 
 let running = false;
 let stopRequested = false;
@@ -391,7 +404,9 @@ function createRuntime() {
         args.length > 0 && typeof valueOrFmt === 'string'
           ? formatPrintf(valueOrFmt, args)
           : typeof valueOrFmt === 'number'
-            ? valueOrFmt.toFixed(2)
+            ? Number.isInteger(valueOrFmt)
+              ? String(valueOrFmt)
+              : valueOrFmt.toFixed(2)
             : String(valueOrFmt);
       const existing = telemetryLines.find((l) => l.key === key);
       if (existing) existing.value = formatted;
@@ -624,6 +639,17 @@ self.onmessage = async (event: MessageEvent<WorkerInbound>) => {
 
   if (msg.type === 'SENSORS') {
     latestSensors = msg.snapshot;
+    return;
+  }
+
+  if (msg.type === 'DELTA') {
+    latestSensors.gamepad1 = msg.gamepad1;
+    latestSensors.gamepad2 = msg.gamepad2;
+    latestSensors.motorCurrentA = msg.motorCurrentA;
+    latestSensors.limelight.neuralTx = msg.neural.neuralTx;
+    latestSensors.limelight.neuralTy = msg.neural.neuralTy;
+    latestSensors.limelight.neuralTa = msg.neural.neuralTa;
+    latestSensors.limelight.neuralTargetType = msg.neural.neuralTargetType;
     return;
   }
 

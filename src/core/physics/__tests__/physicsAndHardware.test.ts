@@ -252,4 +252,39 @@ describe('120Hz Rapier3D BIOBUZZ Field Physics Engine', () => {
     expect(highCam.valid).toBe(true);
     expect(lowCam.ty).toBeGreaterThan(highCam.ty + 4.0);
   });
+
+  it('modulates 120Hz flywheel spin-up using live PidTunerPanel gains and reuses piece snapshot buffer', async () => {
+    const lowEngine = new BiobuzzPhysicsEngine();
+    const highEngine = new BiobuzzPhysicsEngine();
+    const baseGains = {
+      flywheel: { kP: 0.0001, kI: 0, kD: 0, kF: 0.00004, setpoint: 3900 },
+      turret: { kP: 0.022, kI: 0.002, kD: 0.0022, kF: 0.04, setpoint: 90 },
+      slides: { kP: 0.11, kI: 0.005, kD: 0.009, kF: 0.12, setpoint: 22 },
+      heading: { kP: 0.018, kI: 0.001, kD: 0.0024, kF: 0.05, setpoint: 90 },
+    };
+    const highGains = {
+      ...baseGains,
+      flywheel: { kP: 0.0012, kI: 0, kD: 0, kF: 0.00024, setpoint: 3900 },
+    };
+
+    await lowEngine.init({ pidGains: baseGains });
+    await highEngine.init({ pidGains: highGains });
+
+    const snapA = lowEngine.getGamePieces();
+    const snapB = lowEngine.getGamePieces();
+    expect(snapA).toBe(snapB); // pre-allocated snapshot buffer reused across frames
+
+    for (let i = 0; i < 40; i++) {
+      lowEngine.stepFixed(PHYSICS_DT, { ...NEUTRAL_CTRL, flywheelTargetRpm: 3900 });
+      highEngine.stepFixed(PHYSICS_DT, { ...NEUTRAL_CTRL, flywheelTargetRpm: 3900 });
+    }
+
+    const lowRpm = lowEngine.getLiveFrame().flywheelRpm;
+    const highRpm = highEngine.getLiveFrame().flywheelRpm;
+    lowEngine.dispose();
+    highEngine.dispose();
+
+    // Higher kP/kF gains MUST visibly accelerate flywheel spin-up compared to low gains
+    expect(highRpm).toBeGreaterThan(lowRpm + 250);
+  });
 });

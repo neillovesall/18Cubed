@@ -63,7 +63,7 @@ export const RobotAssembly: React.FC = () => {
 
   const trajectoryGeometry = useMemo(() => {
     const g = new THREE.BufferGeometry();
-    const pts = new Float32Array(20 * 3);
+    const pts = new Float32Array(24 * 3);
     g.setAttribute('position', new THREE.BufferAttribute(pts, 3));
     g.setDrawRange(0, 0);
     return g;
@@ -128,7 +128,7 @@ export const RobotAssembly: React.FC = () => {
       trajectoryLineRef.current.visible = showTrajectory && frame.trajectoryPoints.length > 1;
       if (trajectoryLineRef.current.visible) {
         const attr = trajectoryGeometry.attributes.position as THREE.BufferAttribute;
-        const count = Math.min(20, frame.trajectoryPoints.length);
+        const count = Math.min(24, frame.trajectoryPoints.length);
         for (let i = 0; i < count; i++) {
           const pt = frame.trajectoryPoints[i];
           attr.setXYZ(i, pt[0], pt[1], pt[2]);
